@@ -103,7 +103,7 @@ let signature = client.send_transaction(&signed_base64, Some(&send)).await?;
 # }
 ```
 
-A quote also takes a cap on the accounts the swap instruction may carry and your own integrator fee:
+A quote also takes an account cap (the transaction loads, or the router instruction lists, at most this many) and your own integrator fee:
 
 ```rust,no_run
 # async fn run(client: carbium::Carbium, sol: String, usdc: String, treasury: String) -> carbium::Result<()> {

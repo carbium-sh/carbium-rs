@@ -368,7 +368,8 @@ pub struct KeyAllowlist {
     pub ip_allow: Vec<String>,
 }
 
-/// The limits a key holds after set_limits; None where the plan's own limit applies.
+/// The limits stored on a key after set_limits (not enforced: the doors apply the account's plan caps); None is the
+/// plan's own number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyLimitsSet {
     pub max_connections: Option<u32>,
@@ -671,7 +672,8 @@ impl Keys<'_> {
             )
             .await
     }
-    /// PATCH /v1/keys/{id}/limits: connections and in-flight calls, 0 to 10000 each.
+    /// PATCH /v1/keys/{id}/limits: connections and in-flight calls, 0 to 10000 each; stored on the key, not enforced:
+    /// the doors apply the account's plan caps.
     pub async fn set_limits(&self, id: u64, limits: KeyLimits) -> Result<KeyLimitsSet> {
         self.0
             .call(
