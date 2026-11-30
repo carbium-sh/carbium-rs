@@ -127,6 +127,15 @@ which must already exist; a fee that cannot be paid is skipped and the swap stil
 `GET /cq1/quote` is the old quote path, kept for callers already on it (`client.cq1_quote`, deprecated); new code uses
 `quote`.
 
+Check a swap transaction before your wallet signs it: a tampered answer can take more than the quote says. Sign only a
+version 0 transaction that your wallet alone signs and pays for and that holds nothing but a compute-unit limit and price
+under your cap, idempotent creates of your own token accounts, and one Carbium Router instruction
+(`cqXpiki8fwAWY72xtzqPLmstzf3MZ4kjJBhRatZrWMs`), last, carrying the quote's input, a floor at least its minimum and route
+legs that spend exactly their share; then simulate it on an RPC you trust and sign only if your output rises by at least
+the minimum and nothing else of yours falls. The TypeScript SDK's `swapRefusals` and `swapBalanceRefusals` make both
+checks and are the reference for the byte layout:
+https://github.com/carbium-sh/carbium-js/blob/main/packages/sdk/src/swap-check.ts
+
 Decode `swap.transaction` from base64, sign it with your own wallet (for example as a `VersionedTransaction` from
 solana-sdk), encode it as base64 again and pass it to `send_transaction` with `encoding: base64` and
 `skipPreflight: true`, as above. Then poll
