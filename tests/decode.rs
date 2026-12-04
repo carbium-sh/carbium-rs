@@ -4,8 +4,8 @@
 mod common;
 
 use carbium::{
-    Carbium, ClientOptions, Commitment, ErrorKind, PricesParams, QuoteParams, QuoteParamsAmountIn,
-    QuoteParamsIntegratorFeeBps, Value,
+    Carbium, ClientOptions, Commitment, ErrorKind, FeeSkipped, PricesParams, QuoteParams,
+    QuoteParamsAmountIn, QuoteParamsIntegratorFeeBps, SwapParams, Value,
 };
 use common::{Planted, key, rpc_ok};
 use serde_json::json;
@@ -128,5 +128,64 @@ async fn a_quote_sends_the_account_cap_and_the_integrator_fee_by_their_long_name
     assert!(
         !q.extra.contains_key("integratorFee"),
         "the fee is typed, not left in extra"
+    );
+}
+
+#[tokio::test]
+async fn a_quote_sends_the_signing_wallet_usd_and_xmm_and_types_fee_skipped_and_the_usd_values_and_a_swap_sends_its_fee_payer()
+ {
+    const SOL: &str = "So11111111111111111111111111111111111111112";
+    const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const WALLET: &str = "11111111111111111111111111111111";
+    let quote = json!({ "srcAmountIn": "100000000", "destAmountOut": "14250000", "minAmountOut": "14178750", "slippageBps": 50,
+        "swapMode": "ExactIn", "inputMint": SOL, "outputMint": USDC, "routePlan": [], "quoteId": "q",
+        "feeSkipped": "waived", "srcAmountUsd": 14.25, "dstAmountUsd": null });
+    let swap = json!({ "transaction": "t", "blockhash": "b", "lastValidBlockHeight": 1, "minAmountOut": "1",
+        "computeUnitLimit": 1, "priorityFeeLamports": "0", "rentLamports": null, "ataCreates": 0,
+        "feeSkipped": "no_sol", "feePayer": WALLET, "gaslessAdvanceLamports": "5", "gaslessReimburseLamports": "6" });
+    let s = Planted::start(vec![rpc_ok(quote).into(), rpc_ok(swap).into()]).await;
+    let c = Carbium::new(ClientOptions {
+        api_key: Some(key()),
+        endpoint: s.url.clone(),
+        retry: None,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut ask = QuoteParams::new(SOL, USDC, QuoteParamsAmountIn::Text("100000000".into()), 50);
+    ask.user_pubkey = Some(WALLET.into());
+    ask.usd = Some(true);
+    ask.xmm = Some(0);
+    let q = c.quote(&ask).await.unwrap();
+    let mut build = SwapParams::new("q", WALLET);
+    build.fee_payer = Some(WALLET.into());
+    let b = c.swap(&build).await.unwrap();
+    let sent: Vec<Value> = s
+        .seen()
+        .iter()
+        .map(|r| r.json()["params"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            json!({ "src_mint": SOL, "dst_mint": USDC, "amount_in": "100000000", "slippage_bps": 50,
+                "user_pubkey": WALLET, "usd": true, "xmm": 0 }),
+            json!({ "quote_id": "q", "user_pubkey": WALLET, "fee_payer": WALLET }),
+        ]
+    );
+    assert_eq!(q.fee_skipped, Some(FeeSkipped::Waived));
+    assert_eq!(
+        (
+            q.src_amount_usd.as_ref().and_then(|n| n.as_f64()),
+            q.dst_amount_usd.is_none()
+        ),
+        (Some(14.25), true)
+    );
+    assert_eq!(
+        (b.fee_skipped, b.fee_payer.as_deref()),
+        (Some(FeeSkipped::NoSol), Some(WALLET))
+    );
+    assert!(
+        !q.extra.contains_key("feeSkipped") && !b.extra.contains_key("feePayer"),
+        "the new fields are typed, not left in extra"
     );
 }

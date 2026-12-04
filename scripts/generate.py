@@ -22,7 +22,7 @@ KEYWORDS = {"as", "async", "await", "box", "break", "const", "continue", "crate"
             "override", "priv", "pub", "ref", "return", "static", "struct", "super", "trait", "true", "try", "type",
             "typeof", "unsafe", "use", "virtual", "where", "while", "yield"}
 # Value lists that read better under one name wherever they appear.
-PREFERRED = {json.dumps(["legacy", 0, 1]): "TransactionVersion", json.dumps(["asc", "desc"]): "SortDirection"}
+PREFERRED = {json.dumps(["legacy", 0, 1]): "TransactionVersion", json.dumps(["asc", "desc"]): "SortDirection", json.dumps(["waived", "no_sol"]): "FeeSkipped"}
 NOTES = {
     "sendTransaction": "Relays a transaction the caller's own wallet already signed, as base64 or base58 text. Sent once, never retried: check the signature before sending again.",
     "swap": "Builds one unsigned transaction for the user's own wallet to sign; nothing is signed or sent here.",

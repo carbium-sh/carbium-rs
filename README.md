@@ -124,6 +124,11 @@ The fee is taken in the token `integrator_fee.mint` names. A token fee goes to t
 which must already exist; a fee that cannot be paid is skipped and the swap still lands. A quote with no route under
 `max_accounts` answers `-32055` (`ErrorKind::Route`): change the ask, a retry gives the same answer.
 
+Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee list is quoted with no router fee
+(`fee_skipped` is `Some(FeeSkipped::Waived)` and `platform_fee` is `None`) unless you ask an integrator fee.
+`ask.xmm = Some(0)` keeps the xMM venue out of the route, and `ask.usd = Some(true)` adds `src_amount_usd` and
+`dst_amount_usd`, or `usd_unavailable`.
+
 `GET /cq1/quote` is the old quote path, kept for callers already on it (`client.cq1_quote`, deprecated); new code uses
 `quote`.
 

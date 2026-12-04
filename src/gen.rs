@@ -1094,6 +1094,30 @@ pub struct Quote {
     )]
     pub platform_fee: Option<QuotePlatformFee>,
     #[serde(
+        rename = "feeSkipped",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fee_skipped: Option<FeeSkipped>,
+    #[serde(
+        rename = "srcAmountUsd",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub src_amount_usd: Option<Number>,
+    #[serde(
+        rename = "dstAmountUsd",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dst_amount_usd: Option<Number>,
+    #[serde(
+        rename = "usdUnavailable",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub usd_unavailable: Option<bool>,
+    #[serde(
         rename = "integratorFee",
         default,
         skip_serializing_if = "Option::is_none"
@@ -1123,6 +1147,18 @@ pub struct QuotePlatformFee {
     #[serde(rename = "feeBps")]
     pub fee_bps: Number,
     pub mint: Base58,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FeeSkipped {
+    #[serde(rename = "waived")]
+    Waived,
+    #[serde(rename = "no_sol")]
+    NoSol,
+    /// A value this version does not know yet, kept as sent.
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1184,6 +1220,12 @@ pub struct QuoteParams {
     pub integrator_fee_bps: Option<QuoteParamsIntegratorFeeBps>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrator_fee_account: Option<Base58>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_pubkey: Option<Base58>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmm: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1512,6 +1554,44 @@ pub struct SimulateTransactionResult {
         skip_serializing_if = "Option::is_none"
     )]
     pub replacement_blockhash: Option<SimulateTransactionResultReplacementBlockhash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<Number>,
+    #[serde(
+        rename = "preBalances",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pre_balances: Option<Vec<Number>>,
+    #[serde(
+        rename = "postBalances",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub post_balances: Option<Vec<Number>>,
+    #[serde(
+        rename = "preTokenBalances",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pre_token_balances: Option<Vec<TokenBalance>>,
+    #[serde(
+        rename = "postTokenBalances",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub post_token_balances: Option<Vec<TokenBalance>>,
+    #[serde(
+        rename = "loadedAddresses",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub loaded_addresses: Option<LoadedAddresses>,
+    #[serde(
+        rename = "loadedAccountsDataSize",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub loaded_accounts_data_size: Option<Number>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1578,11 +1658,31 @@ pub struct Swap {
     #[serde(rename = "swapTag", default, skip_serializing_if = "Option::is_none")]
     pub swap_tag: Option<Number>,
     #[serde(
+        rename = "feeSkipped",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fee_skipped: Option<FeeSkipped>,
+    #[serde(
         rename = "routeRerouted",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub route_rerouted: Option<SwapRouteRerouted>,
+    #[serde(rename = "feePayer", default, skip_serializing_if = "Option::is_none")]
+    pub fee_payer: Option<Base58>,
+    #[serde(
+        rename = "gaslessAdvanceLamports",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gasless_advance_lamports: Option<String>,
+    #[serde(
+        rename = "gaslessReimburseLamports",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gasless_reimburse_lamports: Option<String>,
     /// Fields the service sends beyond the ones typed here.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1608,6 +1708,8 @@ pub struct SwapParams {
     pub user_pubkey: Base58,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_unit_price_micro_lamports: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_payer: Option<Base58>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2785,6 +2887,9 @@ impl QuoteParams {
             max_accounts: None,
             integrator_fee_bps: None,
             integrator_fee_account: None,
+            user_pubkey: None,
+            usd: None,
+            xmm: None,
         }
     }
 }
@@ -2889,6 +2994,7 @@ impl SwapParams {
             quote_id: quote_id.into(),
             user_pubkey: user_pubkey.into(),
             compute_unit_price_micro_lamports: None,
+            fee_payer: None,
         }
     }
 }
