@@ -51,7 +51,7 @@ pub mod proto {
 }
 
 use crate::error::{Code as ErrorCode, Error, ErrorKind, Result, Secret};
-use crate::transport::{is_key, refuse_key_in_url};
+use crate::transport::{check_endpoint, is_key};
 
 pub const DEFAULT_STREAM_ENDPOINT: &str = "https://services.carbium.sh:9443";
 
@@ -464,17 +464,19 @@ impl CarbiumStream {
                 "api_key must be the full service key (c_serv_…) with the grpc scope",
             ));
         }
-        refuse_key_in_url(&options.endpoint)?;
+        // The channel dials the checked URL as parsed, so it connects to the host that was judged.
+        let checked = check_endpoint(&options.endpoint, ["https", "http"])?;
         let builder_error = |e: yellowstone_grpc_client::GeyserGrpcBuilderError| {
             Error::new(ErrorKind::Stream, e.to_string()).with_cause(&e)
         };
-        let mut builder = GeyserGrpcClient::build_from_shared(options.endpoint.clone())
-            .map_err(builder_error)?
-            .x_token(Some(options.api_key.clone()))
-            .map_err(|_| Error::new(ErrorKind::Auth, "api_key is not a metadata value"))?
-            .max_decoding_message_size(options.max_decoding_message_size)
-            .connect_timeout(Duration::from_secs(10));
-        if options.endpoint.starts_with("https") {
+        let mut builder =
+            GeyserGrpcClient::build_from_shared(checked.as_str().trim_end_matches('/').to_string())
+                .map_err(builder_error)?
+                .x_token(Some(options.api_key.clone()))
+                .map_err(|_| Error::new(ErrorKind::Auth, "api_key is not a metadata value"))?
+                .max_decoding_message_size(options.max_decoding_message_size)
+                .connect_timeout(Duration::from_secs(10));
+        if checked.scheme() == "https" {
             builder = builder
                 .tls_config(ClientTlsConfig::new().with_native_roots())
                 .map_err(builder_error)?;

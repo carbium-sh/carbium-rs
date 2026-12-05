@@ -133,8 +133,10 @@ impl fmt::Debug for Carbium {
     }
 }
 
-/// Refuses a key in a URL: it would end up in logs and referers.
-pub(crate) fn refuse_key_in_url(url: &str) -> Result<()> {
+/// Checks an endpoint before any key goes to it and returns it parsed, so the connection uses the host that was
+/// judged. A key in the URL is refused (it would end up in logs and referers), so is a user or password, and the scheme
+/// must be `schemes[0]` (https or wss), or `schemes[1]` (http or ws) only for a loopback host.
+pub(crate) fn check_endpoint(url: &str, schemes: [&str; 2]) -> Result<reqwest::Url> {
     let lower = url.to_ascii_lowercase();
     let in_query = ["api-key=", "api_key=", "apikey="]
         .iter()
@@ -145,13 +147,50 @@ pub(crate) fn refuse_key_in_url(url: &str) -> Result<()> {
             "put the key in api_key, not in the endpoint URL: a key in a URL ends up in logs and referers",
         ));
     }
-    reqwest::Url::parse(url).map_err(|e| {
+    let parsed = reqwest::Url::parse(url).map_err(|e| {
         Error::new(
             ErrorKind::Request,
             format!("the endpoint is not a URL: {e}"),
         )
     })?;
-    Ok(())
+    if !schemes.contains(&parsed.scheme()) || parsed.host_str().is_none() {
+        return Err(Error::new(
+            ErrorKind::Request,
+            format!(
+                "the endpoint must be an absolute {} or {} URL",
+                schemes[0], schemes[1]
+            ),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::new(
+            ErrorKind::Request,
+            "the endpoint must not carry a user or password",
+        ));
+    }
+    if parsed.scheme() == schemes[1] && !loopback(&parsed) {
+        return Err(Error::new(
+            ErrorKind::Request,
+            "use https or wss for the endpoint: http and ws are only for a loopback host (localhost, 127.0.0.0/8 or [::1]), such as a local stand-in",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Whether the parsed host is provably this machine: localhost, an IPv4 address in 127.0.0.0/8 or the IPv6 address ::1.
+/// No name is looked up, and an IPv4-mapped IPv6 address is not loopback.
+fn loopback(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.trim_start_matches('[').trim_end_matches(']').parse() {
+        Ok(std::net::IpAddr::V4(a)) => a.octets()[0] == 127,
+        Ok(std::net::IpAddr::V6(a)) => a == std::net::Ipv6Addr::LOCALHOST,
+        Err(_) => false,
+    }
 }
 
 pub(crate) fn is_key(key: &str, prefix: &str) -> bool {
@@ -316,7 +355,7 @@ impl Carbium {
                 "api_key must be the full service key shown once on the dashboard (it starts with c_serv_); an account key (c_acct_) is for carbium.sh/v1 only",
             ));
         }
-        refuse_key_in_url(&options.endpoint)?;
+        check_endpoint(&options.endpoint, ["https", "http"])?;
         let key_header = match &key {
             Some(k) => {
                 let mut v = HeaderValue::from_str(k)

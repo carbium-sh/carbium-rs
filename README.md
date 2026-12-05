@@ -169,7 +169,10 @@ at most 4 attempts unless the published row says otherwise (a scan index behind:
 `sendTransaction`, 401, 402 (credits exhausted), 403, bad params (apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried), unknown methods and every answer marked
 `retryable: false` are never retried. `ClientOptions { retry: None, .. }` turns retries off, and
 `RetryOptions { max_attempts, .. }` lowers the attempt count. Keys never appear in error messages, data, Debug output
-or URLs: an endpoint that carries a key is refused.
+or URLs: an endpoint that carries a key is refused. An http:// or ws:// endpoint is refused unless its host is loopback
+(localhost, 127.0.0.0/8 or [::1]), so a plain-http endpoint on a LAN host no longer works: use https or wss. The check
+reads the URL only: a proxy set in the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) is outside it, and the HTTP
+client sends even a loopback request through that proxy unless `NO_PROXY` names the host.
 
 ## WebSocket subscriptions
 

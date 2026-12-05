@@ -195,7 +195,7 @@ pub(crate) fn segment(s: &str) -> String {
 
 /// A base URL without its trailing slash, refused when it carries a key.
 pub(crate) fn base_url(url: &str) -> Result<String> {
-    crate::transport::refuse_key_in_url(url)?;
+    crate::transport::check_endpoint(url, ["https", "http"])?;
     Ok(url.trim_end_matches('/').to_string())
 }
 

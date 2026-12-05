@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::error::{Code, Error, ErrorKind, Result, Secret, decode};
-use crate::transport::{is_key, refuse_key_in_url, rpc_error};
+use crate::transport::{check_endpoint, is_key, rpc_error};
 use crate::{
     SUBSCRIPTIONS, WithContextAccountInfo, WithContextBlockNotification, WithContextKeyedAccount,
     WithContextLogsNotification, WithContextSignatureNotification,
@@ -235,10 +235,12 @@ impl CarbiumSocket {
         }
         let url = options
             .url
-            .replacen("http", "ws", usize::from(options.url.starts_with("http")))
+            .replacen("http", "ws", usize::from(options.url.starts_with("http")));
+        // The handshake dials the checked URL as parsed, so it connects to the host that was judged.
+        let url = check_endpoint(&url, ["wss", "ws"])?
+            .as_str()
             .trim_end_matches('/')
             .to_string();
-        refuse_key_in_url(&url)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| socket_error("CarbiumSocket needs a tokio runtime"))?;
         let carrier = match key {
