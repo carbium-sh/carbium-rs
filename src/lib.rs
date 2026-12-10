@@ -4,7 +4,6 @@
 extern crate self as carbium;
 
 pub mod account;
-mod cq1;
 pub mod dca;
 mod error;
 #[path = "gen.rs"]
@@ -21,7 +20,6 @@ pub mod webhooks;
 pub mod ws;
 
 pub use account::CarbiumAccount;
-pub use cq1::{Cq1Quote, Cq1RouteLeg, Cq1SwapInfo, REST_ROUTES};
 pub use dca::CarbiumDca;
 pub use error::{Cause, Code, Error, ErrorKind, Result, Secret, redact};
 pub use generated::*;

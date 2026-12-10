@@ -26,8 +26,8 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use crate::error::{Code, Error, ErrorKind, Result, Secret, decode};
 use crate::transport::{check_endpoint, is_key, rpc_error};
 use crate::{
-    SUBSCRIPTIONS, WithContextAccountInfo, WithContextBlockNotification, WithContextKeyedAccount,
-    WithContextLogsNotification, WithContextSignatureNotification,
+    PriceNotification, SUBSCRIPTIONS, WithContextAccountInfo, WithContextBlockNotification,
+    WithContextKeyedAccount, WithContextLogsNotification, WithContextSignatureNotification,
 };
 
 type Ws =
@@ -385,6 +385,21 @@ impl CarbiumSocket {
     }
     pub fn slots_updates_subscribe(&self) -> Result<Subscription<Value>> {
         self.subscribe("slotsUpdatesSubscribe", vec![])
+    }
+    /// The prices table as it changes, for the 1 to 1,000 mints named, or all of it with `None` (`Some(&[])` is sent as
+    /// it is and refused, -32602): first the table with its header (snapshot true), then the changed rows only; a row
+    /// (mint, None, None, None) left the table. About once a minute a notification carries the header again, and after a
+    /// reconnect the stream starts again with a snapshot that replaces your table. Needs the quote module, a quote plan
+    /// with price streams and a key with the QUOTE scope (-32001 otherwise); quote stays the price to trade on.
+    pub fn price_subscribe(
+        &self,
+        mints: Option<&[&str]>,
+    ) -> Result<Subscription<PriceNotification>> {
+        let params = mints
+            .map(|mints| json!({ "mints": mints }))
+            .into_iter()
+            .collect();
+        self.subscribe("priceSubscribe", params)
     }
     /// `filter`: "all" or `{"mentionsAccountOrProgram": address}`. maxSupportedTransactionVersion defaults to 1:
     /// without it a block holding a v1 transaction arrives as block: null.

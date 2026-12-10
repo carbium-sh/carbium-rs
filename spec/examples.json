@@ -14,12 +14,6 @@
    "maxSupportedTransactionVersion": 1
   }
  ],
- "GET /cq1/quote": {
-  "src_mint": "So11111111111111111111111111111111111111112",
-  "dst_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  "amount_in": "10000000000",
-  "slippage_bps": "50"
- },
  "getAccountInfo": [
   "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   {
@@ -289,6 +283,14 @@
  ],
  "minimumLedgerSlot": [],
  "prices": [
+  {
+   "mints": [
+    "So11111111111111111111111111111111111111112",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+   ]
+  }
+ ],
+ "priceSubscribe": [
   {
    "mints": [
     "So11111111111111111111111111111111111111112",

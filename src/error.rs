@@ -124,11 +124,6 @@ impl Error {
         }))
     }
 
-    pub(crate) fn with_kind(mut self, kind: ErrorKind) -> Self {
-        self.0.kind = kind;
-        self
-    }
-
     pub(crate) fn with_status(mut self, status: u16) -> Self {
         self.0.http_status = status;
         self

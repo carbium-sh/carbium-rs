@@ -273,6 +273,9 @@ pub struct Balance {
     pub granted: Number,
     pub used: Number,
     pub remaining: Number,
+    /// How long the remaining credits last at the last 24 hours' use, in seconds; None with no use in 24 hours or when the
+    /// use could not be read.
+    pub runway_secs: Option<Number>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,6 +304,9 @@ pub struct Payment {
     pub months: Option<Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits_granted: Option<Number>,
+    /// True for a credits block, which has no months.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<bool>,
     pub reference: Option<String>,
     pub paid_at: Option<String>,
     #[serde(flatten)]
@@ -310,13 +316,82 @@ pub struct Payment {
 /// Every module with its plans and what the account holds, one object per module.
 pub type Modules = Vec<Map<String, Value>>;
 
+/// A crypto payment intent (USDC or USDT on Solana): a session makes one for a plan or module, an account key for credits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CryptoIntent {
+    pub intent_id: u64,
     /// open, paid, held or expired.
     pub status: String,
+    /// The wallet the payment goes to.
+    pub recipient: String,
+    pub mint: String,
+    pub decimals: u64,
+    /// In the mint's base units.
+    pub amount: Number,
+    pub amount_ui: String,
+    /// The reference key the payment must carry.
+    pub reference: String,
+    pub expiry: String,
+    pub expiry_unix: Number,
+    pub months: Number,
+    pub amount_minor: Number,
+    pub currency: String,
+    pub solana_pay_url: String,
     pub refused: Vec<Value>,
+    /// A credits intent: the running plan's name and how many blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Number>,
+    /// With a payer: the unsigned transaction for that wallet to sign.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// What an account key sends to buy credits on its running paid plan (POST /v1/billing/crypto-intent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CreditsIntentRequest {
+    /// The running paid plan's name.
+    pub credits: String,
+    /// 1, 2 or 5 times the plan's monthly credits, at as many times its price; 1 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<u8>,
+    /// The USDC or USDT mint; USDC when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mint: Option<String>,
+    /// The wallet that will sign: with it the answer carries `tx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer: Option<String>,
+}
+
+/// GET /v1/usage/quote: the quote plane's calls (quote, swap and prices), one line per method and upstream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuoteUsage {
+    pub hours_span: Number,
+    pub hours_known: Number,
+    /// The hours whose usage could not be read.
+    pub unknown: Vec<QuoteUsageGap>,
+    pub lines: Vec<QuoteUsageLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuoteUsageGap {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuoteUsageLine {
+    pub method: String,
+    pub upstream: String,
+    pub calls: Number,
+    pub failed: Number,
+    pub refused: Option<Number>,
+    pub credits_charged: Number,
+    pub p50_ms: Option<Number>,
+    pub p99_ms: Option<Number>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -835,6 +910,18 @@ impl Usage<'_> {
             )
             .await
     }
+    /// GET /v1/usage/quote: quote, swap and prices calls, one line per method and upstream; from and to as YYYY-MM-DD.
+    pub async fn quote(&self, q: &UsageQuery) -> Result<QuoteUsage> {
+        self.0
+            .call(
+                "usage.quote",
+                Method::GET,
+                &self.0.path("/v1/usage/quote", &Self::pairs(q)[..3])?,
+                None,
+                None,
+            )
+            .await
+    }
     /// GET /v1/usage/latency: p50, p95 and p99 per hour and method class.
     pub async fn latency(&self, q: &UsageQuery) -> Result<Vec<LatencyRow>> {
         self.0
@@ -858,7 +945,7 @@ impl Records<'_> {
             .call("account.get", Method::GET, "/v1/account", None, None)
             .await
     }
-    /// GET /v1/balance: credits granted, used and remaining.
+    /// GET /v1/balance: credits granted, used and remaining, and how long the remaining last at the last 24 hours' use.
     pub async fn balance(&self) -> Result<Balance> {
         self.0
             .call("account.balance", Method::GET, "/v1/balance", None, None)
@@ -882,7 +969,28 @@ impl Records<'_> {
             .call("account.modules", Method::GET, "/v1/modules", None, None)
             .await
     }
-    /// GET /v1/billing/crypto-intent/{id}: the state of a crypto payment intent.
+    /// POST /v1/billing/crypto-intent with a full key: credits on the running paid plan, as one USDC or USDT payment to
+    /// make. With `payer` the answer carries `tx`, an unsigned transaction for that wallet to sign; nothing here signs or
+    /// sends it. Before signing `tx`, check it as step 3 of the crypto-intent steps at <https://carbium.sh/skill.md> says,
+    /// with `blocks` in place of `months`: its one `TransferChecked` moves the plan's `amount_minor` from `GET /v1/plans`
+    /// × `blocks` × 10,000 to the token account of Carbium's wallet as the guide prints it, never the answer's own amount
+    /// or recipient. Any other body from a key is 403, and over 10 in 10 minutes 429.
+    pub async fn create_crypto_intent(
+        &self,
+        request: &CreditsIntentRequest,
+    ) -> Result<CryptoIntent> {
+        self.0
+            .call(
+                "account.createCryptoIntent",
+                Method::POST,
+                "/v1/billing/crypto-intent",
+                Some(json!(request)),
+                None,
+            )
+            .await
+    }
+    /// GET /v1/billing/crypto-intent/{id}: the state of a crypto payment intent, made on the dashboard, by a session or
+    /// with a key.
     pub async fn crypto_intent(&self, id: &str) -> Result<CryptoIntent> {
         self.0
             .call(

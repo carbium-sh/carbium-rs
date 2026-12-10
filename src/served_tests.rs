@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::generated::typed_calls;
 use carbium::{Carbium, ClientOptions, METHODS, ParamStructure, Value, method_spec};
-use common::{Planted, Reply, key, rpc_ok};
+use common::{Planted, key, rpc_ok};
 
 fn spec(file: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -130,23 +130,7 @@ async fn each_typed_call_sends_its_own_name_with_the_example_params() {
     assert_eq!(server.count(), 68);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_rest_routes_are_the_served_ones_and_each_call_takes_its_route() {
-    assert_eq!(
-        both_ways("REST call", carbium::REST_ROUTES, &served("rest")),
-        Vec::<String>::new()
-    );
-    let server = Planted::start(vec![Reply::json(200, serde_json::json!({})).into()]).await;
-    let client = Carbium::new(ClientOptions {
-        api_key: Some(key()),
-        endpoint: server.url.clone(),
-        retry: None,
-        ..Default::default()
-    })
-    .unwrap();
-    #[allow(deprecated)]
-    let _ = client.cq1_quote("a", "b", 1, 50).await; // an empty answer need not read as a quote; the route is what counts
-    let seen = &server.seen()[0];
-    let route = format!("{} {}", seen.method, seen.path.split('?').next().unwrap());
-    assert_eq!(vec![route], served("rest"));
+#[test]
+fn the_services_serve_no_rest_route_and_the_client_offers_none() {
+    assert_eq!(served("rest"), Vec::<String>::new());
 }

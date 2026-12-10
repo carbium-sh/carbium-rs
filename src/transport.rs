@@ -214,12 +214,6 @@ pub(crate) struct Answer {
     pub headers: HeaderMap,
 }
 
-/// What one attempt sends: a JSON-RPC body posted to the endpoint, or a GET of a REST route on it.
-pub(crate) enum Wire {
-    Post(String),
-    Get(String),
-}
-
 #[derive(Serialize)]
 struct Request<'a> {
     jsonrpc: &'static str,
@@ -441,7 +435,7 @@ impl Carbium {
         })
         .map_err(|e| Error::new(ErrorKind::Request, e.to_string()))?;
         let mcs = min_context_slot_of(params.as_ref());
-        let a = self.send(Wire::Post(body), method, mcs, false).await?;
+        let a = self.send(body, method, mcs, false).await?;
         let malformed = |what: &str| {
             Error::new(
                 ErrorKind::Upstream,
@@ -532,7 +526,7 @@ impl Carbium {
         } else {
             format!("batch({})", calls[0].method)
         };
-        let a = self.send(Wire::Post(body), &label, None, true).await?;
+        let a = self.send(body, &label, None, true).await?;
         let answers = match &a.body {
             Some(Value::Array(answers)) => answers,
             other => {
@@ -582,18 +576,14 @@ impl Carbium {
 
     async fn attempt(
         &self,
-        wire: &Wire,
+        body: &str,
     ) -> std::result::Result<(u16, HeaderMap, String), reqwest::Error> {
-        let req = match wire {
-            Wire::Post(body) => self
-                .inner
-                .http
-                .post(&self.inner.endpoint)
-                .header(CONTENT_TYPE, "application/json")
-                .body(body.clone()),
-            Wire::Get(url) => self.inner.http.get(url),
-        };
-        let mut req = req
+        let mut req = self
+            .inner
+            .http
+            .post(&self.inner.endpoint)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.to_string())
             .header("solana-client", CLIENT_HEADER)
             .timeout(self.inner.timeout);
         if let Some(k) = &self.inner.key_header {
@@ -606,14 +596,12 @@ impl Carbium {
 
     pub(crate) async fn send(
         &self,
-        wire: Wire,
+        body: String,
         method: &str,
         min_context_slot: Option<u64>,
         is_batch: bool,
     ) -> Result<Answer> {
-        if let Wire::Post(body) = &wire
-            && body.len() > LIMITS.body_max_bytes
-        {
+        if body.len() > LIMITS.body_max_bytes {
             return Err(Error::new(
                 ErrorKind::Request,
                 format!(
@@ -640,7 +628,7 @@ impl Carbium {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let (status, headers, text) = match self.attempt(&wire).await {
+            let (status, headers, text) = match self.attempt(&body).await {
                 Ok(answer) => answer,
                 Err(e) => {
                     let decided = decide_retry(&RetryContext {

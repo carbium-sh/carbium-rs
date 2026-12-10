@@ -129,8 +129,9 @@ Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee l
 `ask.xmm = Some(0)` keeps the xMM venue out of the route, and `ask.usd = Some(true)` adds `src_amount_usd` and
 `dst_amount_usd`, or `usd_unavailable`.
 
-`GET /cq1/quote` is the old quote path, kept for callers already on it (`client.cq1_quote`, deprecated); new code uses
-`quote`.
+Quote with `quote`. The old REST path `GET /cq1/quote` is no longer offered, and with it went `Carbium::cq1_quote`,
+the `Cq1Quote`, `Cq1RouteLeg` and `Cq1SwapInfo` types and `REST_ROUTES`; to move off it, see
+"Moving off `GET /cq1/quote`" in https://carbium.sh/skill.md.
 
 Check a swap transaction before your wallet signs it: a tampered answer can take more than the quote says. Sign only a
 version 0 transaction that your wallet alone signs and pays for and that holds nothing but a compute-unit limit and price
@@ -196,8 +197,12 @@ while let Some(notification) = sub.next().await {
 # }
 ```
 
-All eight served subscriptions have a method (`account_subscribe`, `program_subscribe`, `logs_subscribe`,
-`signature_subscribe`, `slot_subscribe`, `root_subscribe`, `slots_updates_subscribe`, `block_subscribe`). The client
+All nine served subscriptions have a method (`account_subscribe`, `program_subscribe`, `logs_subscribe`,
+`signature_subscribe`, `slot_subscribe`, `root_subscribe`, `slots_updates_subscribe`, `block_subscribe`,
+`price_subscribe`). `price_subscribe` pushes the prices table as it changes (it needs the quote module, a quote plan
+with price streams and a key with the QUOTE scope, -32001 otherwise): first the table, or the 1 to 1,000 mints you name
+(`None` for all of it), with its header, then the changed rows only; about once a minute a notification carries the
+header again, and after a reconnect the stream starts again with a snapshot that replaces your table. The client
 follows the server's close codes: it reconnects and binds every live subscription again after 1013, 1012, 1001 and
 network drops, reconnects once after 1008 `credits_exhausted`, retries a 429 handshake after its Retry-After, and stops
 with `SocketEvent::Fatal` on a key refusal. Nothing is replayed by the server after a disconnect: `SocketEvent::Reseed`
@@ -359,7 +364,7 @@ yet is `None`. A token's `symbol` and `name` are `''` until the mint is resolved
 
 ## Features and what the default build pulls in
 
-The default build is the JSON-RPC client, the REST quote and the account, DCA and token clients on reqwest (rustls with
+The default build is the JSON-RPC client and the account, DCA and token clients on reqwest (rustls with
 the platform's certificate roots, HTTP/2, the system proxy), serde, serde_json, serde_path_to_error, thiserror and
 tokio's timer. `webhooks` adds hmac, sha2 and base64; `ws` adds tokio-tungstenite and futures-util; `stream` adds the Yellowstone gRPC client (see Carbon Stream). `native-tls` uses
 the system's TLS library instead of rustls: `default-features = false, features = ["native-tls"]`.

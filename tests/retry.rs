@@ -755,6 +755,43 @@ async fn a_hint_of_u64_max_comes_back_at_once_on_both_paths() {
 }
 
 #[tokio::test]
+async fn a_quote_with_no_route_is_a_route_error_sent_once_with_its_why_as_served() {
+    let s = Planted::start(steps(vec![
+        rpc_err(
+            200,
+            -32051,
+            "no route",
+            Some(json!({ "reason": "no_route", "why": "curve_room_exceeded" })),
+        ),
+        rpc_ok(json!({})),
+    ]))
+    .await;
+    let ask = QuoteParams::new(
+        "So11111111111111111111111111111111111111112",
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        QuoteParamsAmountIn::Text("1".into()),
+        50,
+    );
+    let e = client(&s, Some(no_jitter())).quote(&ask).await.unwrap_err();
+    assert_eq!(
+        (
+            e.kind(),
+            e.code(),
+            e.is_retryable(),
+            s.count(),
+            e.data().and_then(|d| d["why"].as_str())
+        ),
+        (
+            ErrorKind::Route,
+            Some(&Code::Number(-32051)),
+            false,
+            1,
+            Some("curve_room_exceeded")
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_quote_with_no_route_under_the_account_cap_is_a_route_error_sent_once() {
     let s = Planted::start(steps(vec![
         rpc_err(

@@ -3,7 +3,7 @@
 
 mod common;
 
-use carbium::account::{AccountOptions, CreatedKey};
+use carbium::account::{AccountOptions, CreatedKey, CreditsIntentRequest, UsageQuery};
 use carbium::dca::{
     DcaAmount, DcaFrequency, DcaInterval, DcaOpenRequest, DcaOptions, DcaQuoteRequest,
     DcaSendRequest, DcaSent, DcaWithdrawRequest,
@@ -346,6 +346,98 @@ async fn token_api_reads_404_as_none_carries_the_wait_checks_batch_size_and_buil
     assert_eq!(s.count(), 3);
     let sol = "So11111111111111111111111111111111111111112";
     assert_eq!(t.image_url(sol), format!("{}/img/{sol}", s.url));
+}
+
+#[tokio::test]
+async fn a_full_key_buys_credits_with_a_crypto_intent_and_reads_the_quote_planes_usage() {
+    let (usdc, wallet) = (
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "HA7t8N44QvoyGyLMYH7NhgiNFeVeUsYQGhtGgMPoQmKa",
+    );
+    let s = Planted::start(vec![
+        Reply::json(200, json!({ "intent_id": 7, "status": "open", "recipient": "Rcpt", "mint": usdc, "decimals": 6, "amount": 58000000, "amount_ui": "58", "reference": "Ref1", "expiry": "2026-12-10T08:30:00Z", "expiry_unix": 1796891400, "months": 0, "amount_minor": 5800, "currency": "usd", "solana_pay_url": "solana:Rcpt?amount=58", "refused": [], "credits": "dev", "blocks": 2, "tx": "AQAB" })).into(),
+        Reply::json(200, json!({ "hours_span": 48, "hours_known": 47, "unknown": [{ "from": "2026-12-09T03:00:00Z", "to": "2026-12-09T04:00:00Z" }], "lines": [{ "method": "quote", "upstream": "cquote", "calls": 12, "failed": 0, "refused": null, "credits_charged": 0, "p50_ms": 4.1, "p99_ms": null }] })).into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    let ask = CreditsIntentRequest {
+        credits: "dev".into(),
+        blocks: Some(2),
+        payer: Some(wallet.into()),
+        ..Default::default()
+    };
+    let intent = a.account().create_crypto_intent(&ask).await.unwrap();
+    assert_eq!(
+        (
+            intent.intent_id,
+            intent.status.as_str(),
+            intent.blocks.and_then(|b| b.as_u64()),
+            intent.tx.as_deref()
+        ),
+        (7, "open", Some(2), Some("AQAB"))
+    );
+    let sent = &s.seen()[0];
+    assert_eq!(
+        (
+            sent.method.as_str(),
+            sent.path.as_str(),
+            sent.headers.get("authorization")
+        ),
+        (
+            "POST",
+            "/v1/billing/crypto-intent",
+            Some(&format!("Bearer {}", account_key()))
+        )
+    );
+    assert_eq!(
+        sent.json(),
+        json!({ "credits": "dev", "blocks": 2, "payer": wallet })
+    );
+    let q = a
+        .usage()
+        .quote(&UsageQuery {
+            from: Some("2026-12-09".into()),
+            group: Some("key".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            q.hours_known.as_u64(),
+            q.unknown.len(),
+            q.lines[0].upstream.as_str(),
+            q.lines[0].refused.clone()
+        ),
+        (Some(47), 1, "cquote", None)
+    );
+    assert_eq!(s.seen()[1].path, "/v1/usage/quote?from=2026-12-09");
+}
+
+#[tokio::test]
+async fn the_balance_answers_runway_secs_in_seconds_or_none() {
+    let s = Planted::start(vec![
+        Reply::json(200, json!({ "granted": 1000000, "used": 2500, "remaining": 997500, "runway_secs": 34473600 })).into(),
+        Reply::json(200, json!({ "granted": 0, "used": 0, "remaining": 0, "runway_secs": null })).into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    let (some, none) = (
+        a.account().balance().await.unwrap(),
+        a.account().balance().await.unwrap(),
+    );
+    assert_eq!(
+        (some.runway_secs.and_then(|n| n.as_u64()), none.runway_secs),
+        (Some(34473600), None)
+    );
 }
 
 #[tokio::test]

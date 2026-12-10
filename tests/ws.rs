@@ -33,6 +33,8 @@ struct FakeOptions {
     refuse_first: Option<usize>,
     ack_delay_ms: u64,
     refuse_binds: usize,
+    /// A (method, result) notification written with each subscribe's acknowledgement, in one network write.
+    with_ack: Option<(&'static str, Value)>,
 }
 
 /// Each handshake's path and headers.
@@ -149,7 +151,16 @@ impl Fake {
                                 } else {
                                     json!({ "jsonrpc": "2.0", "id": msg["id"], "result": true })
                                 };
-                                let _ = ws.send(Message::text(reply.to_string())).await;
+                                match opts.with_ack.as_ref().filter(|_| reply.get("result").is_some() && method.ends_with("Subscribe")) {
+                                    // both frames go into the write buffer and leave in one flush
+                                    Some((m, r)) => {
+                                        let note = json!({ "jsonrpc": "2.0", "method": m, "params": { "subscription": reply["result"], "result": r } });
+                                        let _ = ws.feed(Message::text(reply.to_string())).await;
+                                        let _ = ws.feed(Message::text(note.to_string())).await;
+                                        let _ = ws.flush().await;
+                                    }
+                                    None => { let _ = ws.send(Message::text(reply.to_string())).await; }
+                                }
                             }
                             c = ctl_rx.recv() => match c {
                                 Ok(Ctl::Close(code, reason)) => { let _ = ws.send(Message::Close(Some(CloseFrame { code: code.into(), reason: reason.into() }))).await; }
@@ -607,6 +618,78 @@ async fn the_default_carrier_is_the_x_api_key_header_with_no_key_in_the_subproto
             .get("sec-websocket-protocol")
             .is_some_and(|v| v.contains("api-key")),
         "the key went in the subprotocol"
+    );
+    socket.close();
+}
+
+#[tokio::test]
+async fn price_subscribe_gets_the_snapshot_written_with_its_ack_typed_then_the_changed_rows() {
+    let (sol, usdc) = (
+        "So11111111111111111111111111111111111111112",
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    );
+    let snapshot = json!({ "snapshot": true, "solUsd": 132.5, "builtUnix": 1796900000u64, "priced": 2, "stale": 0, "noroute": 0, "total": 2, "rows": [[sol, 132.5, 4100, usdc], [usdc, null, 900, sol]] });
+    let f = Fake::start(FakeOptions {
+        with_ack: Some(("priceNotification", snapshot)),
+        ..Default::default()
+    })
+    .await;
+    let (socket, _) = socket(&f.url, Carrier::Subprotocol);
+    let mut sub = socket.price_subscribe(Some(&[sol, usdc])).unwrap();
+    assert_eq!(sub.ready().await.unwrap(), 100);
+    let first = tokio::time::timeout(Duration::from_secs(1), sub.next())
+        .await
+        .expect("the snapshot sent with the ack was lost")
+        .unwrap()
+        .unwrap();
+    assert!(first.snapshot);
+    assert_eq!(first.sol_usd.and_then(|n| n.as_f64()), Some(132.5));
+    assert_eq!(
+        (first.rows[0].3.as_deref(), &first.rows[1].1),
+        (Some(usdc), &None)
+    );
+    f.notify(
+        100,
+        "priceNotification",
+        json!({ "snapshot": false, "rows": [[sol, null, null, null]] }),
+    );
+    let left = sub.next().await.unwrap().unwrap();
+    assert!(!left.snapshot && left.sol_usd.is_none());
+    assert_eq!(left.rows, vec![(sol.to_string(), None, None, None)]);
+    let mut all = socket.price_subscribe(None).unwrap();
+    all.ready().await.unwrap();
+    sub.unsubscribe();
+    until("priceUnsubscribe", 3000, || {
+        f.received()
+            .last()
+            .is_some_and(|r| r["method"] == "priceUnsubscribe")
+    })
+    .await;
+    assert_eq!(
+        f.received(),
+        vec![
+            json!({ "method": "priceSubscribe", "params": [{ "mints": [sol, usdc] }] }),
+            json!({ "method": "priceSubscribe" }),
+            json!({ "method": "priceUnsubscribe", "params": [100] }),
+        ]
+    );
+    socket.close();
+}
+
+#[tokio::test]
+async fn price_subscribe_sends_an_empty_mints_list_as_it_is_not_as_the_whole_table() {
+    let f = Fake::start(FakeOptions::default()).await;
+    let (socket, _) = socket(&f.url, Carrier::Subprotocol);
+    let mut empty = socket.price_subscribe(Some(&[])).unwrap();
+    empty.ready().await.unwrap();
+    let mut all = socket.price_subscribe(None).unwrap();
+    all.ready().await.unwrap();
+    assert_eq!(
+        f.received(),
+        vec![
+            json!({ "method": "priceSubscribe", "params": [{ "mints": [] }] }),
+            json!({ "method": "priceSubscribe" }),
+        ]
     );
     socket.close();
 }
