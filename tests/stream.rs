@@ -706,7 +706,7 @@ async fn a_retry_resumes_from_the_last_slot_when_the_floor_allows_and_reseeds_wh
     let mut confirmed = slots();
     confirmed.commitment = Some(CommitmentLevel::Confirmed);
     let mut s = c.subscribe_with_reconnect(&confirmed, no_jitter()).unwrap();
-    events_until(&mut s, 6000, |e| {
+    let seen = events_until(&mut s, 6000, |e| {
         e.iter()
             .filter(|x| matches!(x, StreamEvent::Connected { .. }))
             .count()
@@ -722,6 +722,49 @@ async fn a_retry_resumes_from_the_last_slot_when_the_floor_allows_and_reseeds_wh
         (None, false),
         "no replay above processed"
     );
+    // skill.md: a stream that ended may have a gap; nothing was resumed, so the caller re-seeds (it went live over it)
+    assert!(
+        seen.iter().any(|x| matches!(
+            x,
+            StreamEvent::Reseed {
+                error: None,
+                last_slot: Some(105)
+            }
+        )),
+        "{seen:?}"
+    );
+}
+
+/// A stream that fails before any slot has nothing to resume from: the caller re-seeds before it goes live.
+#[tokio::test]
+async fn a_reconnect_before_any_slot_reseeds_before_going_live() {
+    let fake = Fake::default();
+    fake.0
+        .lock()
+        .unwrap()
+        .script
+        .push_back(vec![Act::End(Code::Unavailable, "restart")]);
+    let c = client(&fake).await;
+    let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
+    let seen = events_until(&mut s, 6000, |e| {
+        e.iter()
+            .filter(|x| matches!(x, StreamEvent::Connected { .. }))
+            .count()
+            == 2
+    })
+    .await;
+    assert!(
+        seen.iter().any(|x| matches!(
+            x,
+            StreamEvent::Reseed {
+                error: None,
+                last_slot: None
+            }
+        )),
+        "{seen:?}"
+    );
+    let st = fake.0.lock().unwrap();
+    assert!(!st.calls.contains(&"SubscribeReplayInfo".to_string()));
 }
 
 #[tokio::test]
@@ -750,7 +793,7 @@ async fn pings_go_out_on_their_interval_never_more_than_one_unanswered() {
 }
 
 #[tokio::test]
-async fn an_account_key_or_a_key_in_the_endpoint_is_refused_before_connecting() {
+async fn an_account_key_is_refused_before_connecting() {
     let acct = ["c_acct", "_x0000000000"].concat();
     assert_eq!(
         CarbiumStream::connect(StreamOptions::new(acct))
@@ -759,15 +802,6 @@ async fn an_account_key_or_a_key_in_the_endpoint_is_refused_before_connecting() 
             .map(|e| e.kind()),
         Some(ErrorKind::Auth)
     );
-    let endpoint = format!("https://x.test:9443/?api-key={}", "x".repeat(10));
-    let e = CarbiumStream::connect(StreamOptions {
-        endpoint,
-        ..StreamOptions::new(key())
-    })
-    .await
-    .err()
-    .map(|e| e.kind());
-    assert_eq!(e, Some(ErrorKind::Request));
 }
 
 #[tokio::test]

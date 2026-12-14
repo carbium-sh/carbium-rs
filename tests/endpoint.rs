@@ -193,6 +193,150 @@ async fn the_stream_refuses_a_cleartext_endpoint_unless_its_host_is_loopback_bef
     }
 }
 
+/// A key or token in a URL, one shape a row: the same 24 rows run in every Carbium SDK. {s} is the scheme (https, or
+/// wss for the socket), {S} and {M} its upper and mixed case; OPAQUE is a key-like value with no label.
+const OPAQUE: &str = "Opaque0Value1";
+
+fn key_shapes() -> Vec<String> {
+    let (k, a, v) = (key(), account_key(), OPAQUE);
+    vec![
+        format!("{{s}}://{{h}}/?api-key={v}"),
+        format!("{{s}}://{{h}}/?API-KEY={v}"),
+        format!("{{s}}://{{h}}/?apiKey={v}"),
+        format!("{{s}}://{{h}}/?a=1&Api_Key={v}"),
+        format!("{{s}}://{{h}}/?token={v}"),
+        format!("{{s}}://{{h}}/?x={k}"),
+        format!("{{s}}://{{h}}/{k}"),
+        format!("{{s}}://{{h}}/v1/{k}"),
+        format!("{{s}}://{{h}}/a/b/{k}/c"),
+        format!("{{s}}://{{h}}/v1/{}", k.to_uppercase()),
+        format!("{{S}}://{{h}}/v1/{k}"),
+        format!("{{M}}://{{h}}/?api-key={v}"),
+        format!("{{s}}://{k}@{{h}}/"),
+        format!("{{s}}://u:{k}@{{h}}/"),
+        format!("{{s}}://{{h}}/#{k}"),
+        format!("{{s}}://{{h}}/#api-key={v}"),
+        format!("{{s}}://{{h}}/?api%2Dkey={v}"),
+        format!("{{s}}://{{h}}/?x={}", k.replace('_', "%5F")),
+        format!("{{s}}://{{h}}/v1/{}", k.replace('_', "%255F")),
+        format!("{{s}}://{{h}}/v1/{a}"),
+        format!("{{s}}://{{h}}/?s=whsec_{v}"),
+        format!("{{s}}://{{h}}/v1/{}", k.replacen("_s", "_\ts", 1)),
+        format!("{{s}}://{{h}}/?api-ke\ny={v}"),
+        format!("{{s}}://{{h}}/v1/api-key.{v}"),
+    ]
+}
+
+fn shape(template: &str, scheme: &str) -> String {
+    let mixed = format!("{}{}", scheme[..1].to_uppercase(), &scheme[1..]);
+    template
+        .replace("{s}", scheme)
+        .replace("{S}", &scheme.to_uppercase())
+        .replace("{M}", &mixed)
+        .replace("{h}", "example.test")
+}
+
+/// The key refusal names the fix and never repeats the URL.
+fn key_refused(what: &str, url: &str, e: Option<carbium::Error>) {
+    let e = e.unwrap_or_else(|| panic!("{what} accepted {url}"));
+    let message = e.to_string();
+    assert_eq!(e.kind(), ErrorKind::Request, "{what} {url}: {e}");
+    assert!(
+        message.contains("not in the endpoint URL"),
+        "{what} {url}: {e}"
+    );
+    assert!(
+        !["example", OPAQUE, "testkey", "clients0"]
+            .iter()
+            .any(|part| message.contains(part)),
+        "{what} quoted {url}: {e}"
+    );
+}
+
+#[tokio::test]
+async fn a_key_or_token_in_a_url_is_refused_in_every_spelling_and_position_before_any_request() {
+    for template in key_shapes() {
+        let url = shape(&template, "https");
+        for (what, e) in http_clients(&url) {
+            key_refused(what, &url, e);
+        }
+        #[cfg(feature = "ws")]
+        {
+            use carbium::ws::{CarbiumSocket, SocketOptions};
+            for socket_url in [shape(&template, "wss"), url.clone()] {
+                let e = CarbiumSocket::new(SocketOptions {
+                    api_key: Some(key()),
+                    url: socket_url.clone(),
+                    ..Default::default()
+                })
+                .err();
+                key_refused("CarbiumSocket", &socket_url, e);
+            }
+        }
+        #[cfg(feature = "stream")]
+        {
+            use carbium::stream::{CarbiumStream, StreamOptions};
+            let r = tokio::time::timeout(
+                Duration::from_millis(500),
+                CarbiumStream::connect(StreamOptions {
+                    endpoint: url.clone(),
+                    ..StreamOptions::new(key())
+                }),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("the stream dialled {url}"));
+            key_refused("CarbiumStream", &url, r.err());
+        }
+    }
+    // a host in fullwidth letters, which the URL parser folds to the key's own ASCII before anything is sent
+    let fullwidth: String = key()
+        .chars()
+        .map(|c| char::from_u32(c as u32 + 0xfee0).unwrap())
+        .collect();
+    let url = format!("https://{fullwidth}.example.test");
+    for (what, e) in http_clients(&url) {
+        key_refused(what, &url, e);
+    }
+}
+
+#[tokio::test]
+async fn every_served_endpoint_and_local_address_still_passes_and_the_socket_maps_https_in_any_case()
+ {
+    for url in [
+        "https://services.carbium.sh",
+        "https://services.carbium.sh:9443",
+        "https://carbium.sh",
+        "https://dex.carbium.io/api/dca",
+        "https://tokens.carbium.io",
+        "HTTPS://services.carbium.sh",
+        "https://example.test/v1/tokens?cluster=mainnet-beta",
+        "http://127.0.0.1:8899",
+        "http://localhost:8899",
+    ] {
+        for (what, e) in http_clients(url) {
+            assert!(e.is_none(), "{what} refused {url}: {e:?}");
+        }
+    }
+    #[cfg(feature = "ws")]
+    {
+        use carbium::ws::{CarbiumSocket, SocketOptions};
+        for (given, used) in [
+            ("wss://services.carbium.sh", "wss://services.carbium.sh"),
+            ("Wss://services.carbium.sh", "wss://services.carbium.sh"),
+            ("HTTPS://services.carbium.sh", "wss://services.carbium.sh"),
+            ("Http://127.0.0.1:8900/", "ws://127.0.0.1:8900"),
+        ] {
+            let (socket, _events) = CarbiumSocket::new(SocketOptions {
+                api_key: Some(key()),
+                url: given.into(),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(socket.url(), used);
+        }
+    }
+}
+
 /// HTTP and stream clients take https (or http on loopback); the socket takes wss (or ws on loopback) and still maps an
 /// http or https URL to ws or wss, as before.
 #[tokio::test]

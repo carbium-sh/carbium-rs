@@ -70,6 +70,9 @@ fn field<'a>(data: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     data.and_then(|d| d.as_object()).and_then(|o| o.get(key))
 }
 
+/// -32005 refusing a price stream because the account holds all its plan includes: waiting cannot free one (skill.md).
+pub(crate) const FULL_PRICE_STREAMS: &str = "holds all the price streams";
+
 /// Whether a failed call is retried and with which backoff; None means it is not sent again. Rules in order.
 pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
     let (status, code, msg) = (ctx.http_status, ctx.code, ctx.message);
@@ -92,6 +95,7 @@ pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
         502 => (!msg.contains("response too large")).then_some(STANDARD),
         503 if msg.starts_with("upstream RPC unavailable") => Some(plan(2000, 8000, 4)),
         503 if msg == "compat verbs not initialised" => Some(plan(250, 4000, 3)),
+        503 if msg.starts_with("quote upstream not configured") => None, // no quote service behind it: stop (skill.md)
         503 => Some(STANDARD),
         504 => (!msg.starts_with("upstream_slow")).then_some(plan(250, 4000, 2)),
         200 if field(ctx.data, "reason").is_some() => None, // a door policy answer at 200 is final
@@ -112,6 +116,7 @@ pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
             }
             -32004 => Some(plan(1000, 2000, 4)), // block not available yet
             -32014 => Some(plan(1000, 1000, 4)), // block status not yet available
+            -32005 if msg.contains(FULL_PRICE_STREAMS) => None, // close one first
             -32005 | -32021 | -32024 | -32026 => Some(STANDARD),
             -32011 => (msg == "das upstream timed out").then_some(STANDARD),
             -32603 => matches!(

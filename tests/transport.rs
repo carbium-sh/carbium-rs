@@ -41,7 +41,7 @@ async fn case_10_the_key_travels_in_x_api_key_only_with_the_client_header_and_ne
     assert_eq!(req.headers.get("x-api-key"), Some(&key()));
     assert_eq!(
         req.headers.get("solana-client").map(String::as_str),
-        Some("rust/carbium@0.2.1")
+        Some("rust/carbium@0.2.2")
     );
     assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/"));
     assert_eq!(req.headers.get("authorization"), None);
@@ -372,7 +372,7 @@ async fn case_20_no_key_or_secret_survives_in_an_error_or_the_client() {
 }
 
 #[test]
-fn case_21_an_account_key_or_a_key_in_the_endpoint_is_refused_at_construction() {
+fn case_21_an_account_key_or_a_string_that_is_no_url_is_refused_at_construction() {
     let with = |api_key: String, endpoint: String| {
         Carbium::new(ClientOptions {
             api_key: Some(api_key),
@@ -390,14 +390,6 @@ fn case_21_an_account_key_or_a_key_in_the_endpoint_is_refused_at_construction() 
     assert_eq!(
         with(format!("{} space", key()), "https://x.test".into()),
         ErrorKind::Auth
-    );
-    assert_eq!(
-        with(key(), format!("https://x.test/?api-key={}", key())),
-        ErrorKind::Request
-    );
-    assert_eq!(
-        with(key(), format!("https://x.test/{}", key())),
-        ErrorKind::Request
     );
     assert_eq!(with(key(), "not a url".into()), ErrorKind::Request);
     let keyless = Carbium::new(ClientOptions {

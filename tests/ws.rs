@@ -33,6 +33,10 @@ struct FakeOptions {
     refuse_first: Option<usize>,
     ack_delay_ms: u64,
     refuse_binds: usize,
+    /// The error the refused binds get; by default a -32005 RATE_LIMITED.
+    bind_error: Option<Value>,
+    /// Handshakes, numbered from 1, refused with 503.
+    refuse_numbers: Vec<usize>,
     /// A (method, result) notification written with each subscribe's acknowledgement, in one network write.
     with_ack: Option<(&'static str, Value)>,
 }
@@ -109,6 +113,12 @@ impl Fake {
                             }
                             return Err(refused.body(Some("refused".into())).unwrap());
                         }
+                        if opts.refuse_numbers.contains(&n) {
+                            return Err(http::Response::builder()
+                                .status(503)
+                                .body(Some("refused".into()))
+                                .unwrap());
+                        }
                         if req
                             .headers()
                             .get("sec-websocket-protocol")
@@ -144,7 +154,8 @@ impl Fake {
                                 let reply = if method.ends_with("Subscribe") {
                                     tokio::time::sleep(Duration::from_millis(opts.ack_delay_ms)).await;
                                     if binds_refused.fetch_add(1, Ordering::SeqCst) < opts.refuse_binds {
-                                        json!({ "jsonrpc": "2.0", "id": msg["id"], "error": { "code": -32005, "message": "rate limit exceeded", "data": { "reason": "RATE_LIMITED" } } })
+                                        let error = opts.bind_error.clone().unwrap_or_else(|| json!({ "code": -32005, "message": "rate limit exceeded", "data": { "reason": "RATE_LIMITED" } }));
+                                        json!({ "jsonrpc": "2.0", "id": msg["id"], "error": error })
                                     } else {
                                         json!({ "jsonrpc": "2.0", "id": msg["id"], "result": next_id.fetch_add(1, Ordering::SeqCst) })
                                     }
@@ -417,23 +428,127 @@ async fn a_401_handshake_is_fatal_at_once_with_its_status() {
     assert_eq!(f.handshakes().len(), 1);
 }
 
+/// skill-websocket.md: a 1006 (a drop, nothing listening) reconnects with backoff to 30 s. Five in a row ended the
+/// socket with a false key error after about 8 s offline.
 #[tokio::test]
-async fn five_handshakes_in_a_row_with_no_answer_are_fatal() {
+async fn handshakes_with_no_answer_keep_backing_off_and_are_never_fatal() {
     let closed = TcpListener::bind("127.0.0.1:0")
         .await
         .unwrap()
         .local_addr()
         .unwrap(); // bound, then dropped: nothing listens
     let (socket, events) = socket(&format!("ws://{closed}"), Carrier::Subprotocol);
-    let e = socket.slot_subscribe().unwrap().ready().await.unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Auth);
-    let connecting = events
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, e)| matches!(e, SocketEvent::State(SocketState::Connecting, _)))
-        .count();
-    assert_eq!((connecting, fatals(&events).len()), (5, 1));
+    let _sub = socket.slot_subscribe().unwrap();
+    let connecting = || {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SocketEvent::State(SocketState::Connecting, _)))
+            .count()
+    };
+    until("a sixth try", 12000, || connecting() >= 6).await;
+    assert!(
+        fatals(&events).is_empty(),
+        "five failures in a row ended the socket"
+    );
+    socket.close();
+}
+
+/// The gap flag outlives a refused reconnect (the refused handshake replaced the close it read).
+#[tokio::test]
+async fn a_gap_close_then_a_refused_handshake_still_reseeds_with_gap() {
+    let f = Fake::start(FakeOptions {
+        refuse_numbers: vec![2],
+        ..Default::default()
+    })
+    .await;
+    let (socket, events) = socket(&f.url, Carrier::Subprotocol);
+    let mut sub = socket.slot_subscribe().unwrap(); // kept: a dropped subscription unsubscribes
+    sub.ready().await.unwrap();
+    f.close_all(1012, "stream_gap_reseed_required");
+    until("the reseed", 5000, || reseeds(&events).len() == 1).await;
+    assert_eq!(f.handshakes().len(), 3, "the first reconnect was refused");
+    assert!(reseeds(&events)[0].2, "the gap was lost");
+    f.close_all(1012, "draining");
+    until("the second reseed", 5000, || reseeds(&events).len() == 2).await;
+    assert!(!reseeds(&events)[1].2, "the gap was told once");
+    socket.close();
+}
+
+/// skill.md: reconnect after about 1 s, back off after 3 failed reconnects (it reconnected every second forever),
+/// though each connection delivered a notification first: the server sends this close after bytes it delivered.
+#[tokio::test]
+async fn close_1013_credits_pending_four_times_in_a_row_backs_off_after_the_third() {
+    let f = Fake::start(FakeOptions {
+        with_ack: Some((
+            "slotNotification",
+            json!({ "slot": 1, "parent": 0, "root": 0 }),
+        )),
+        ..Default::default()
+    })
+    .await;
+    let (socket, events) = socket(&f.url, Carrier::Subprotocol);
+    let mut sub = socket.slot_subscribe().unwrap(); // kept: a dropped subscription unsubscribes
+    sub.ready().await.unwrap();
+    let opens = || {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SocketEvent::State(SocketState::Open, _)))
+            .map(|(at, _)| *at)
+            .collect::<Vec<_>>()
+    };
+    for n in [2, 3, 4, 5] {
+        until("the rebind", 12000, || {
+            f.connections() == n - 1 && f.received().len() == n - 1
+        })
+        .await;
+        f.close_all(1013, "credits_pending");
+        until("the reopen", 12000, || opens().len() == n).await;
+    }
+    let at = opens();
+    let gaps: Vec<u128> = at.windows(2).map(|w| (w[1] - w[0]).as_millis()).collect();
+    assert!(
+        gaps[..3].iter().all(|g| (1000..1900).contains(g)),
+        "gaps {gaps:?} ms"
+    );
+    assert!(gaps[3] >= 2000, "fourth gap {} ms", gaps[3]);
+    socket.close();
+}
+
+/// skill.md: -32005 "holds all the price streams" means close one first; "price stream upstream is unavailable" means
+/// resend.
+#[tokio::test]
+async fn a_full_set_of_price_streams_is_final_and_a_busy_price_upstream_is_resent() {
+    for (message, sent) in [
+        (
+            "this account holds all the price streams its quote plan includes; close one first",
+            1,
+        ),
+        ("price stream upstream is unavailable, retry", 2),
+    ] {
+        let f = Fake::start(FakeOptions {
+            refuse_binds: 1,
+            bind_error: Some(
+                json!({ "code": -32005, "message": message, "data": { "retryAfterMs": 100 } }),
+            ),
+            ..Default::default()
+        })
+        .await;
+        let (socket, _) = socket(&f.url, Carrier::Subprotocol);
+        let bound = socket.price_subscribe(None).unwrap().ready().await;
+        assert_eq!(
+            (f.received().len(), bound.is_ok()),
+            (sent, sent == 2),
+            "{message}"
+        );
+        if let Err(e) = bound {
+            assert!(!e.is_retryable(), "the refusal says waiting can help: {e}");
+        }
+        socket.close();
+    }
 }
 
 #[tokio::test]
@@ -490,7 +605,7 @@ async fn signature_subscribe_fires_once_and_block_subscribe_sends_version_1() {
 }
 
 #[tokio::test]
-async fn an_account_key_a_key_in_the_url_and_an_unserved_name_are_refused_before_any_connection() {
+async fn an_account_key_and_an_unserved_name_are_refused_before_any_connection() {
     let account_key = ["c_acct", "_", &"x".repeat(10)].concat();
     let e = CarbiumSocket::new(SocketOptions {
         api_key: Some(account_key),
@@ -498,16 +613,6 @@ async fn an_account_key_a_key_in_the_url_and_an_unserved_name_are_refused_before
     })
     .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Auth);
-    let url = format!("wss://example.test/?api-key={}", "x".repeat(10));
-    assert_eq!(
-        CarbiumSocket::new(SocketOptions {
-            url,
-            ..Default::default()
-        })
-        .unwrap_err()
-        .kind(),
-        ErrorKind::Request
-    );
     let (socket, _) = CarbiumSocket::new(SocketOptions::default()).unwrap();
     assert_eq!(
         socket

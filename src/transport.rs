@@ -149,20 +149,19 @@ impl fmt::Debug for Carbium {
 }
 
 /// Checks an endpoint before any key goes to it and returns it parsed, so the connection uses the host that was
-/// judged. A key in the URL is refused (it would end up in logs and referers), so is a user or password, and the scheme
-/// must be `schemes[0]` (https or wss), or `schemes[1]` (http or ws) only for a loopback host.
+/// judged. A key or a token in the URL is refused in any spelling or position (it would end up in logs and referers),
+/// so is a user or password, and the scheme must be `schemes[0]` (https or wss), or `schemes[1]` (http or ws) only for
+/// a loopback host.
 pub(crate) fn check_endpoint(url: &str, schemes: [&str; 2]) -> Result<reqwest::Url> {
-    let lower = url.to_ascii_lowercase();
-    let in_query = ["api-key=", "api_key=", "apikey="]
-        .iter()
-        .any(|k| lower.contains(&format!("?{k}")) || lower.contains(&format!("&{k}")));
-    if in_query || lower.contains("c_serv_") || lower.contains("c_acct_") {
+    let parsed = reqwest::Url::parse(url);
+    // the text, and the URL as it is sent: the parser drops tabs and line breaks and folds the host to ASCII
+    if carries_key(url) || parsed.as_ref().is_ok_and(|p| carries_key(p.as_str())) {
         return Err(Error::new(
             ErrorKind::Request,
             "put the key in api_key, not in the endpoint URL: a key in a URL ends up in logs and referers",
         ));
     }
-    let parsed = reqwest::Url::parse(url).map_err(|e| {
+    let parsed = parsed.map_err(|e| {
         Error::new(
             ErrorKind::Request,
             format!("the endpoint is not a URL: {e}"),
@@ -190,6 +189,49 @@ pub(crate) fn check_endpoint(url: &str, schemes: [&str; 2]) -> Result<reqwest::U
         ));
     }
     Ok(parsed)
+}
+
+/// Whether the URL holds a key label (c_serv_, c_acct_, whsec_) anywhere, the subprotocol form api-key.<key>, or a
+/// parameter whose name is or ends in api-key, api_key, apiKey or token, in any case. It reads the URL without tabs and
+/// line breaks and percent-decoded until it no longer changes, so a split or encoded label or name reads as itself.
+fn carries_key(url: &str) -> bool {
+    let mut text: Vec<u8> = url
+        .bytes()
+        .filter(|b| !matches!(b, b'\t' | b'\n' | b'\r'))
+        .collect();
+    loop {
+        let once = percent_decoded(&text);
+        if once == text {
+            break;
+        }
+        text = once;
+    }
+    let lower = String::from_utf8_lossy(&text).to_ascii_lowercase();
+    [
+        "c_serv_", "c_acct_", "whsec_", "api-key.", "api-key=", "api_key=", "apikey=", "token=",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+/// One pass of percent-decoding: each %XX becomes its byte, and anything else stays as it is.
+fn percent_decoded(text: &[u8]) -> Vec<u8> {
+    let hex = |i: usize| text.get(i).and_then(|&b| (b as char).to_digit(16));
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        match (text[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Whether the parsed host is provably this machine: localhost, an IPv4 address in 127.0.0.0/8 or the IPv6 address ::1.
@@ -668,24 +710,14 @@ impl Carbium {
             let (status, headers, text) = match self.attempt(&body).await {
                 Ok(answer) => answer,
                 Err(e) => {
-                    let decided = decide_retry(&RetryContext {
+                    // a network error or a timeout, with no answer: 4 attempts for a read (skill.md)
+                    let plan = decide_retry(&RetryContext {
                         method,
                         http_status: 0,
                         code: None,
                         message: "",
                         data: None,
                         min_context_slot: None,
-                    });
-                    // a read that outran the client timeout is tried once more, as the 504 row says
-                    let plan = decided.map(|p| {
-                        if e.is_timeout() {
-                            RetryPlan {
-                                max_attempts: 2,
-                                ..p
-                            }
-                        } else {
-                            p
-                        }
                     });
                     if stop(plan, attempt) {
                         let message = if e.is_timeout() {

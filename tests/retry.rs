@@ -204,6 +204,21 @@ async fn case_07_send_transaction_is_never_retried_even_on_a_503() {
     assert_eq!(e.method(), Some("sendTransaction"));
 }
 
+/// skill.md: 503 quote upstream not configured means no quote service is behind the endpoint: stop.
+#[tokio::test]
+async fn a_503_quote_upstream_not_configured_is_sent_once() {
+    let s = Planted::start(steps(vec![
+        rpc_err(503, -32011, "quote upstream not configured", None),
+        rpc_ok(json!(1)),
+    ]))
+    .await;
+    let e = client(&s, Some(no_jitter()))
+        .get_slot(None)
+        .await
+        .unwrap_err();
+    assert_eq!((s.count(), e.http_status()), (1, 503));
+}
+
 #[tokio::test]
 async fn case_08_no_retry_policy_sends_once_and_returns_the_429() {
     let s = Planted::start(steps(vec![
@@ -306,7 +321,9 @@ async fn case_13_minus_32016_waits_about_220_ms_per_missing_slot_read_from_the_c
 }
 
 #[tokio::test]
-async fn case_14_a_client_timeout_is_tried_once_more_then_returned_as_transport_with_its_cause() {
+/// skill.md: a network error or timeout with no response gets 4 attempts.
+async fn case_14_a_client_timeout_is_a_network_error_tried_4_times_then_returned_as_transport_with_its_cause()
+ {
     let s = Planted::start(steps(vec![rpc_ok(json!(1)).delay_ms(1500)])).await;
     let options = ClientOptions {
         api_key: Some(key()),
@@ -325,7 +342,7 @@ async fn case_14_a_client_timeout_is_tried_once_more_then_returned_as_transport_
         std::error::Error::source(&e).is_some(),
         "the cause was dropped"
     );
-    assert_eq!(s.count(), 2);
+    assert_eq!(s.count(), 4);
 }
 
 fn row(

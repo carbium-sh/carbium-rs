@@ -81,7 +81,8 @@ pub enum SocketEvent {
     },
     /// A subscription the server refused when it was bound again after a reconnect.
     Error(Error),
-    /// The socket gave up: a key refusal, a second credits_exhausted, or five handshakes in a row with no answer.
+    /// The socket gave up: a key refusal (401 or 403 at the handshake, or a 1008 key_* close), a second
+    /// credits_exhausted, or another 1008 close.
     Fatal(Error),
 }
 
@@ -233,9 +234,13 @@ impl CarbiumSocket {
                 "api_key must be the full service key (c_serv_…) with the websocket scope",
             ));
         }
-        let url = options
-            .url
-            .replacen("http", "ws", usize::from(options.url.starts_with("http")));
+        // An http or https URL in any case maps to ws or wss; the parse below lowers the scheme.
+        let url = match options.url.get(..4) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("http") => {
+                format!("ws{}", &options.url[4..])
+            }
+            _ => options.url.clone(),
+        };
         // The handshake dials the checked URL as parsed, so it connects to the host that was judged.
         let url = check_endpoint(&url, ["wss", "ws"])?
             .as_str()
@@ -470,17 +475,17 @@ struct Task {
     binds_in_flight: usize,
     next_id: u64,
     attempt: u32,
-    pre_open_failures: u32,
     overload_closes: u32,
+    credits_pending_closes: u32,
     credits_exhausted_once: bool,
     ever_opened: bool,
-    opened_this_connection: bool,
-    handshake_status: Option<u16>,
     handshake_retry_after_ms: Option<u64>,
     fatal: Option<Error>,
     closed_by_user: bool,
     last_close: CloseInfo,
     reseed_due: bool,
+    /// A 1012 stream_gap_reseed_required close, kept across failed handshakes until a Reseed event carries it.
+    gap: bool,
     watchdog: Instant,
 }
 
@@ -513,17 +518,16 @@ impl Task {
             binds_in_flight: 0,
             next_id: 1,
             attempt: 0,
-            pre_open_failures: 0,
             overload_closes: 0,
+            credits_pending_closes: 0,
             credits_exhausted_once: false,
             ever_opened: false,
-            opened_this_connection: false,
-            handshake_status: None,
             handshake_retry_after_ms: None,
             fatal: None,
             closed_by_user: false,
             last_close: CloseInfo::default(),
             reseed_due: false,
+            gap: false,
             watchdog: Instant::now() + PING_WATCHDOG,
         }
     }
@@ -634,9 +638,7 @@ impl Task {
 
     fn connect(&mut self) {
         self.set_state(SocketState::Connecting, None);
-        self.opened_this_connection = false;
         self.handshake_retry_after_ms = None;
-        self.handshake_status = None;
         let mut request = match self.url.as_str().into_client_request() {
             Ok(r) => r,
             Err(e) => return self.die(socket_error(&format!("could not open the socket: {e}"))),
@@ -655,9 +657,7 @@ impl Task {
         match result {
             Ok(ws) => {
                 self.ws = Some(ws);
-                self.opened_this_connection = true;
                 self.attempt = 0;
-                self.pre_open_failures = 0;
                 self.reseed_due = self.ever_opened;
                 self.ever_opened = true;
                 self.watchdog = Instant::now() + PING_WATCHDOG;
@@ -668,7 +668,6 @@ impl Task {
             }
             Err(tungstenite::Error::Http(res)) => {
                 let status = res.status().as_u16();
-                self.handshake_status = Some(status);
                 if status == 401 || status == 403 {
                     let message = if status == 401 {
                         "websocket handshake refused: unknown, suspended or revoked key, or no websocket scope"
@@ -763,7 +762,7 @@ impl Task {
         if self.reseed_due && !binding && self.state == SocketState::Open {
             self.reseed_due = false;
             let close = self.last_close.clone();
-            let gap = close.code == 1012 && close.reason == "stream_gap_reseed_required";
+            let gap = std::mem::take(&mut self.gap);
             let _ = self.events.send(SocketEvent::Reseed { close, gap });
         }
     }
@@ -844,7 +843,9 @@ impl Task {
             if !self.handles.contains_key(&local) {
                 return;
             }
+            let full = err.message().contains(crate::retry::FULL_PRICE_STREAMS);
             let retryable = err.code() == Some(&Code::Number(-32005))
+                && !full
                 && err.reason().is_none_or(|r| RETRY_REASONS.contains(&r));
             if retryable && attempt < 4 {
                 let backoff = (250u64 << (attempt - 1)).min(4000);
@@ -939,6 +940,12 @@ impl Task {
 
     fn on_close(&mut self, info: CloseInfo) {
         self.last_close = info.clone();
+        self.gap |= info.code == 1012 && info.reason == "stream_gap_reseed_required";
+        if info.code != 1013 || info.reason != "credits_pending" {
+            // a close of another kind ends a run of credits_pending closes; a notification does not: the server sends
+            // that close after bytes it has delivered
+            self.credits_pending_closes = 0;
+        }
         self.ws = None;
         self.connecting = None;
         self.pending.clear();
@@ -986,7 +993,18 @@ impl Task {
                     format!("the server closed the socket: {reason}"),
                 ));
             }
-            (1013, "credits_pending") => 1000.0 + r * 500.0,
+            (1013, "credits_pending") => {
+                // about 1 s for the first three in a row (skill.md: back off after 3 failed reconnects), then 2 to 4 s,
+                // doubling to 30 s
+                let n = self.credits_pending_closes;
+                self.credits_pending_closes += 1;
+                if n < 3 {
+                    1000.0 + r * 500.0
+                } else {
+                    let cap = (1000.0 * 2f64.powi(n as i32 - 1)).min(30_000.0);
+                    cap / 2.0 + r * cap / 2.0
+                }
+            }
             (1013, _) => {
                 // slow_consumer or delivery_overload_retry: at least 1 s, and further back after each close in a row
                 let cap = (1000.0 * 2f64.powi(self.overload_closes as i32)).min(30_000.0);
@@ -995,13 +1013,7 @@ impl Task {
             }
             (1012 | 1001, _) => 250.0 + r * 750.0,
             _ => {
-                // a close before open with no status seen: after five in a row the key is the likely cause
-                if !self.opened_this_connection && self.handshake_status.is_none() {
-                    self.pre_open_failures += 1;
-                    if self.pre_open_failures >= 5 {
-                        return self.die(close_error(ErrorKind::Auth, "the handshake failed five times in a row with no status: check the key, its websocket scope and the IP allowlist".into()));
-                    }
-                }
+                // a drop or a failed handshake (401 and 403 are fatal above): 0.5 s doubling to 30 s, at least a 429's Retry-After
                 let cap = (500.0 * 2f64.powi(self.attempt as i32)).min(30_000.0);
                 self.attempt += 1;
                 let delay = cap / 2.0 + r * cap / 2.0;

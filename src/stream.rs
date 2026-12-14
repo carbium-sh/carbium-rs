@@ -365,8 +365,9 @@ pub enum StreamEvent {
         delay_ms: u64,
         attempt: u32,
     },
-    /// The service cannot replay what was missed (OUT_OF_RANGE, or the floor passed the last slot): re-read state,
-    /// then the stream goes on live.
+    /// The stream may have missed updates and cannot resume them: OUT_OF_RANGE, or a reconnect at confirmed or finalized
+    /// commitment, before any slot, or with a replay floor past the last slot or one that cannot be read. Re-read
+    /// state; the stream then goes on live.
     Reseed {
         error: Option<Error>,
         last_slot: Option<u64>,
@@ -705,6 +706,9 @@ async fn run(
         }
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         request = live.clone();
+        // A stream that ended may have a gap (skill.md): resume from the last slot while the replay still holds it, else
+        // re-seed before going live: at confirmed or finalized, before any slot, or with a floor that cannot be read.
+        let mut error = None;
         if let (true, Some(slot)) = (can_resume, last_slot) {
             let floor = client
                 .clone()
@@ -712,31 +716,20 @@ async fn run(
                 .await
                 .map(|r| r.first_available.unwrap_or(0));
             match floor {
-                Ok(first) if slot >= first => request.from_slot = Some(slot),
-                Ok(_) => {
-                    let gone = tx
-                        .send(StreamEvent::Reseed {
-                            error: None,
-                            last_slot,
-                        })
-                        .await
-                        .is_err();
-                    if gone {
-                        return;
-                    }
+                Ok(first) if slot >= first => {
+                    request.from_slot = Some(slot);
+                    continue;
                 }
-                Err(e) => {
-                    // the floor cannot be read: the gap cannot be checked, so the caller re-reads before going live
-                    let error = Some(client_error(Some("SubscribeReplayInfo"), e));
-                    if tx
-                        .send(StreamEvent::Reseed { error, last_slot })
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
+                Ok(_) => {}
+                Err(e) => error = Some(client_error(Some("SubscribeReplayInfo"), e)),
             }
+        }
+        if tx
+            .send(StreamEvent::Reseed { error, last_slot })
+            .await
+            .is_err()
+        {
+            return;
         }
     }
 }
