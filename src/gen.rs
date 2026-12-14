@@ -1764,6 +1764,18 @@ pub struct TokenBalance {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TokenLargestAccount {
+    pub amount: String,
+    pub decimals: Number,
+    #[serde(rename = "uiAmount", default)]
+    pub ui_amount: Option<Number>,
+    #[serde(rename = "uiAmountString")]
+    pub ui_amount_string: String,
+    pub address: Base58,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TransactionAccountKey {
     pub pubkey: Base58,
     pub signer: bool,
@@ -2177,6 +2189,13 @@ pub struct WithContextSupply {
 pub struct WithContextTokenAmount {
     pub context: Context,
     pub value: TokenAmount,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WithContextTokenLargestAccountArray {
+    pub context: Context,
+    pub value: Vec<TokenLargestAccount>,
 }
 
 #[cfg(feature = "ws")]
@@ -2683,6 +2702,13 @@ pub struct GetTokenAccountsParamsOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub show_zero_balance: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[non_exhaustive]
+pub struct GetTokenLargestAccountsConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<Commitment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -3361,6 +3387,13 @@ impl GetTokenAccountsParams {
     }
 }
 
+impl GetTokenLargestAccountsConfig {
+    /// The required fields; set the optional ones on the result.
+    pub fn new() -> Self {
+        Self { commitment: None }
+    }
+}
+
 impl GetTokenSupplyConfig {
     /// The required fields; set the optional ones on the result.
     pub fn new() -> Self {
@@ -3771,6 +3804,13 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "getTokenAccountsByOwner",
+        plane: Plane::Rpc,
+        params: ParamStructure::ByPosition,
+        batch: Batch::Never,
+        permit: false,
+    },
+    MethodSpec {
+        name: "getTokenLargestAccounts",
         plane: Plane::Rpc,
         params: ParamStructure::ByPosition,
         batch: Batch::Never,
@@ -4365,6 +4405,19 @@ impl Carbium {
         .await
     }
 
+    /// `getTokenLargestAccounts`: the rpc plane; never batched.
+    pub async fn get_token_largest_accounts(
+        &self,
+        mint: &str,
+        config: Option<&GetTokenLargestAccountsConfig>,
+    ) -> Result<WithContextTokenLargestAccountArray> {
+        self.request(
+            "getTokenLargestAccounts",
+            positional(vec![arg(&mint)?, arg(&config)?]),
+        )
+        .await
+    }
+
     /// `getTokenSupply`: the rpc plane; batches with any method; holds a node permit (at most two per batch).
     pub async fn get_token_supply(
         &self,
@@ -4580,6 +4633,7 @@ pub(crate) mod typed_calls {
         ("getTokenAccounts", get_token_accounts),
         ("getTokenAccountsByDelegate", get_token_accounts_by_delegate),
         ("getTokenAccountsByOwner", get_token_accounts_by_owner),
+        ("getTokenLargestAccounts", get_token_largest_accounts),
         ("getTokenSupply", get_token_supply),
         ("getTransaction", get_transaction),
         ("getTransactionCount", get_transaction_count),
@@ -4990,6 +5044,16 @@ pub(crate) mod typed_calls {
             let a1: TokenAccountsFilter = example(&ex, 1)?;
             let a2: Option<AccountInfoConfig> = example(&ex, 2)?;
             c.get_token_accounts_by_owner(&a0, &a1, a2.as_ref())
+                .await
+                .map(drop)
+        })
+    }
+
+    pub fn get_token_largest_accounts<'a>(c: &'a Carbium, ex: Value) -> TypedCall<'a> {
+        Box::pin(async move {
+            let a0: String = example(&ex, 0)?;
+            let a1: Option<GetTokenLargestAccountsConfig> = example(&ex, 1)?;
+            c.get_token_largest_accounts(&a0, a1.as_ref())
                 .await
                 .map(drop)
         })

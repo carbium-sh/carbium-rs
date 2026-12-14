@@ -366,7 +366,7 @@ pub struct CreditsIntentRequest {
     pub payer: Option<String>,
 }
 
-/// GET /v1/usage/quote: the quote plane's calls (quote, swap and prices), one line per method and upstream.
+/// GET /v1/usage/quote: the quote plane's calls (quote, swap, prices and health), one line per method and upstream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuoteUsage {
     pub hours_span: Number,

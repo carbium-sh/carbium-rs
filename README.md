@@ -70,8 +70,9 @@ let page = client.get_assets_by_owner(&by_owner).await?;
 // Any served method by name, read as any serde type.
 let slot: u64 = client.call("getSlot", Some(json!([{ "commitment": "confirmed" }]))).await?;
 
-// A JSON-RPC batch (1 to 100 calls, at most two permit methods, DAS only with DAS; scans, getSupply,
-// getLargestAccounts, the fee extras, getTransactionsForAddress and the quote plane never batch).
+// A JSON-RPC batch (1 to 100 calls; at most two permit methods, one simulateTransaction or preflighted sendTransaction
+// and two getBlock calls; DAS only with DAS; scans, getTokenLargestAccounts among them, getSupply, getLargestAccounts, the
+// fee extras, getTransactionsForAddress and the quote plane never batch).
 let answers = client.batch(&[JsonRpcCall::new("getSlot", None), JsonRpcCall::new("getHealth", None)]).await?;
 # Ok(())
 # }
@@ -79,8 +80,10 @@ let answers = client.batch(&[JsonRpcCall::new("getSlot", None), JsonRpcCall::new
 
 A result number is a `serde_json::Number`: an integer stays exact (read it with `as_u64`), a fraction stays a
 fraction. Token amounts and quote-plane amounts are decimal strings. Token scans (`getTokenAccountsByOwner`,
-`getTokenAccountsByDelegate`), `getProgramAccounts` and `getTransactionsForAddress` walks are billed by what they read:
-name a mint, keep `limit` small, and read the method notes at https://carbium.sh/skill.md before running one in a loop.
+`getTokenAccountsByDelegate`) are billed by rows, 1 credit for 20 then 1 per row, up to 9,981 credits;
+`getProgramAccounts` costs 10; a `getTransactionsForAddress` walk costs 1 plus 1 per upstream call after the first, up
+to 1,025 at `limit` 1000. Name a mint, keep `limit` small, and read the method notes at https://carbium.sh/skill.md
+before running one in a loop.
 
 ### Swap: quote, build, sign with your own wallet, send
 
@@ -380,7 +383,9 @@ build: build params and config structs with `new()`, which takes only the requir
 
 ## Limits the crate checks before sending
 
-Body 51,200 bytes; batch 1 to 100 calls with at most two permit methods; DAS only with DAS; scans, `getSupply`,
+Body 51,200 bytes; batch 1 to 100 calls with at most two permit methods, one call that needs a compute permit
+(`simulateTransaction`, `sendTransaction` with preflight) and two `getBlock` calls (the client refuses a batch over them
+before sending it, a request error with no code; the door's own answer to one is 400 `-32600` `BATCH_PERMIT_CAP`); DAS only with DAS; scans (`getTokenLargestAccounts` among them), `getSupply`,
 `getLargestAccounts`, the fee extras, `getTransactionsForAddress` and the quote plane never batch; a method the services
 do not serve is refused before it is sent; token `batch` takes 1 to 500 mints.
 

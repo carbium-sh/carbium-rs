@@ -41,7 +41,7 @@ async fn case_10_the_key_travels_in_x_api_key_only_with_the_client_header_and_ne
     assert_eq!(req.headers.get("x-api-key"), Some(&key()));
     assert_eq!(
         req.headers.get("solana-client").map(String::as_str),
-        Some("rust/carbium@0.2.0")
+        Some("rust/carbium@0.2.1")
     );
     assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/"));
     assert_eq!(req.headers.get("authorization"), None);
@@ -217,6 +217,63 @@ async fn case_18_door_rules_are_refused_locally_before_any_request() {
     assert_eq!(e.kind(), ErrorKind::Request);
     assert!(e.message().contains("51200"), "{e}");
     assert_eq!(s.count(), 0);
+}
+
+#[tokio::test]
+async fn a_batch_over_one_compute_permit_or_two_get_block_calls_is_refused_locally_and_a_skip_preflight_send_needs_none()
+ {
+    let s = Planted::start(vec![echo(|req| {
+        let answers: Vec<Value> = req
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| json!({ "jsonrpc": "2.0", "id": c["id"], "result": null }))
+            .collect();
+        Reply::json(200, Value::Array(answers))
+    })])
+    .await;
+    let c = client(&s);
+    let message =
+        |r: carbium::Result<Vec<carbium::Result<Value>>>| r.unwrap_err().message().to_string();
+    let sim = |t: &str| call("simulateTransaction", Some(json!([t])));
+    assert!(message(c.batch(&[sim("a"), sim("b")]).await).contains("compute permit"));
+    assert!(
+        message(
+            c.batch(&[sim("a"), call("sendTransaction", Some(json!(["b"])))])
+                .await
+        )
+        .contains("compute permit")
+    );
+    let blocks: Vec<JsonRpcCall> = (1..=3)
+        .map(|n| call("getBlock", Some(json!([n]))))
+        .collect();
+    assert!(message(c.batch(&blocks).await).contains("getBlock calls, not 3"));
+    assert!(
+        message(
+            c.batch(&[
+                call("getSlot", None),
+                call("getTokenLargestAccounts", Some(json!(["m"])))
+            ])
+            .await
+        )
+        .contains("not batchable")
+    );
+    assert_eq!(s.count(), 0);
+    let ok = c
+        .batch(&[
+            sim("a"),
+            call(
+                "sendTransaction",
+                Some(json!(["b", { "skipPreflight": true }])),
+            ),
+            call("getBlock", Some(json!([1]))),
+            call("getBlock", Some(json!([2]))),
+        ])
+        .await
+        .unwrap();
+    assert!(ok.iter().all(|r| r.is_ok()));
+    assert_eq!(s.count(), 1);
 }
 
 #[tokio::test]

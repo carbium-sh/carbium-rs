@@ -51,10 +51,10 @@ fn the_method_table_and_the_typed_calls_are_exactly_the_served_methods() {
     let calls: Vec<&str> = typed_calls::ALL.iter().map(|(name, _)| *name).collect();
     assert_eq!(both_ways("table entry", &table, &rpc), Vec::<String>::new());
     assert_eq!(both_ways("typed call", &calls, &rpc), Vec::<String>::new());
-    assert_eq!((table.len(), calls.len(), rpc.len()), (68, 68, 68));
+    assert_eq!((table.len(), calls.len(), rpc.len()), (69, 69, 69));
     assert_eq!(
         table.iter().collect::<BTreeSet<_>>().len(),
-        68,
+        69,
         "a name is listed twice"
     );
 
@@ -127,7 +127,7 @@ async fn each_typed_call_sends_its_own_name_with_the_example_params() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(server.count(), 68);
+    assert_eq!(server.count(), 69);
 }
 
 #[test]

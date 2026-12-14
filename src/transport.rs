@@ -54,6 +54,21 @@ pub const LIMITS: Limits = Limits {
     prices_max_mints: 64,
 };
 
+/// Most calls in one batch that need a compute permit (simulateTransaction, or sendTransaction with preflight); the door
+/// refuses a batch over it whole with 400 -32600 BATCH_PERMIT_CAP.
+const MAX_COMPUTE_PER_BATCH: usize = 1;
+/// Most getBlock calls in one batch; the door refuses a batch over it the same way.
+const MAX_GET_BLOCK_PER_BATCH: usize = 2;
+
+/// True when a sendTransaction call's config sets skipPreflight: such a send needs no compute permit.
+fn skips_preflight(params: &Option<Value>) -> bool {
+    params
+        .as_ref()
+        .and_then(|p| p.get(1))
+        .and_then(|c| c.get("skipPreflight"))
+        == Some(&Value::Bool(true))
+}
+
 /// Options for [`Carbium::new`].
 #[derive(Clone)]
 pub struct ClientOptions {
@@ -459,8 +474,9 @@ impl Carbium {
 
     /// One JSON-RPC batch of 1 to 100 calls, answered in request order. Refused locally before sending when it
     /// breaks a door rule: an unserved method, a method that never batches, DAS mixed with other planes, more than
-    /// two permit methods, or a body over the cap. A door refusal of the whole batch is an error; a per-call error
-    /// comes back in its own place.
+    /// two permit methods, more than one call that needs a compute permit (simulateTransaction, sendTransaction with
+    /// preflight), more than two getBlock calls, or a body over the cap. A door refusal of the whole batch is an error;
+    /// a per-call error comes back in its own place.
     pub async fn batch(&self, calls: &[JsonRpcCall]) -> Result<Vec<Result<Value>>> {
         if calls.is_empty() || calls.len() > LIMITS.max_batch {
             return Err(Error::new(
@@ -472,7 +488,7 @@ impl Carbium {
                 ),
             ));
         }
-        let (mut permits, mut das) = (0, 0);
+        let (mut permits, mut compute, mut blocks, mut das) = (0, 0, 0, 0);
         for c in calls {
             let spec = method_spec(&c.method).ok_or_else(|| unserved(&c.method))?;
             if spec.batch == Batch::Never {
@@ -483,6 +499,11 @@ impl Carbium {
                 .with_method(&c.method));
             }
             permits += usize::from(spec.permit);
+            compute += usize::from(
+                c.method == "simulateTransaction"
+                    || (c.method == "sendTransaction" && !skips_preflight(&c.params)),
+            );
+            blocks += usize::from(c.method == "getBlock");
             das += usize::from(spec.plane == Plane::Das);
         }
         if das != 0 && das != calls.len() {
@@ -497,6 +518,22 @@ impl Carbium {
                 format!(
                     "a batch holds at most {} permit methods (getAccountInfo, getMultipleAccounts, getTransaction, ...), not {permits}: split it",
                     LIMITS.max_permit_per_batch
+                ),
+            ));
+        }
+        if compute > MAX_COMPUTE_PER_BATCH {
+            return Err(Error::new(
+                ErrorKind::Request,
+                format!(
+                    "a batch holds at most {MAX_COMPUTE_PER_BATCH} call that needs a compute permit (simulateTransaction, sendTransaction with preflight), not {compute}: split it"
+                ),
+            ));
+        }
+        if blocks > MAX_GET_BLOCK_PER_BATCH {
+            return Err(Error::new(
+                ErrorKind::Request,
+                format!(
+                    "a batch holds at most {MAX_GET_BLOCK_PER_BATCH} getBlock calls, not {blocks}: split it"
                 ),
             ));
         }

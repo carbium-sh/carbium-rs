@@ -52,6 +52,7 @@
   "getTokenAccounts",
   "getTokenAccountsByDelegate",
   "getTokenAccountsByOwner",
+  "getTokenLargestAccounts",
   "getTokenSupply",
   "getTransaction",
   "getTransactionCount",
