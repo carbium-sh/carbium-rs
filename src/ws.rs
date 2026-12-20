@@ -43,6 +43,10 @@ const RETRY_REASONS: [&str; 5] = [
 ];
 const BIND_BATCH: usize = 32;
 const PING_WATCHDOG: Duration = Duration::from_secs(75);
+/// The handshake refusal of a key whose paid term ended, before the account moved to Free (the guide's handshake
+/// refusals): the account moves to Free within about a minute and the key works then, so wait that long and try once more.
+const TERM_ENDED: &str = "api key suspended: the plan term ended; renew on the dashboard";
+const TERM_ENDED_WAIT_MS: u64 = 60_000;
 
 /// How the key travels in the handshake. It never goes in the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,7 +86,8 @@ pub enum SocketEvent {
     /// A subscription the server refused when it was bound again after a reconnect.
     Error(Error),
     /// The socket gave up: a key refusal (401 or 403 at the handshake, or a 1008 key_* close), a second
-    /// credits_exhausted, or another 1008 close.
+    /// credits_exhausted, or another 1008 close. A first 401 because the plan term ended is not one: the account moves
+    /// to Free within about a minute, so the socket waits a minute and tries once more.
     Fatal(Error),
 }
 
@@ -478,6 +483,7 @@ struct Task {
     overload_closes: u32,
     credits_pending_closes: u32,
     credits_exhausted_once: bool,
+    term_ended_once: bool,
     ever_opened: bool,
     handshake_retry_after_ms: Option<u64>,
     fatal: Option<Error>,
@@ -521,6 +527,7 @@ impl Task {
             overload_closes: 0,
             credits_pending_closes: 0,
             credits_exhausted_once: false,
+            term_ended_once: false,
             ever_opened: false,
             handshake_retry_after_ms: None,
             fatal: None,
@@ -668,7 +675,14 @@ impl Task {
             }
             Err(tungstenite::Error::Http(res)) => {
                 let status = res.status().as_u16();
-                if status == 401 || status == 403 {
+                if status == 401
+                    && !self.term_ended_once
+                    && String::from_utf8_lossy(res.body().as_deref().unwrap_or_default())
+                        .contains(TERM_ENDED)
+                {
+                    self.term_ended_once = true;
+                    self.handshake_retry_after_ms = Some(TERM_ENDED_WAIT_MS);
+                } else if status == 401 || status == 403 {
                     let message = if status == 401 {
                         "websocket handshake refused: unknown, suspended or revoked key, or no websocket scope"
                     } else {
@@ -1013,7 +1027,8 @@ impl Task {
             }
             (1012 | 1001, _) => 250.0 + r * 750.0,
             _ => {
-                // a drop or a failed handshake (401 and 403 are fatal above): 0.5 s doubling to 30 s, at least a 429's Retry-After
+                // a drop or a failed handshake (401 and 403 are fatal above): 0.5 s doubling to 30 s, at least a 429's
+                // Retry-After or a first term-ended refusal's minute
                 let cap = (500.0 * 2f64.powi(self.attempt as i32)).min(30_000.0);
                 self.attempt += 1;
                 let delay = cap / 2.0 + r * cap / 2.0;

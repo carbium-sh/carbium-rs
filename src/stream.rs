@@ -366,8 +366,8 @@ pub enum StreamEvent {
         attempt: u32,
     },
     /// The stream may have missed updates and cannot resume them: OUT_OF_RANGE, or a reconnect at confirmed or finalized
-    /// commitment, before any slot, or with a replay floor past the last slot or one that cannot be read. Re-read
-    /// state; the stream then goes on live.
+    /// commitment, before any slot, with a replay floor past the last slot or one that cannot be read, or with no floor
+    /// at all (nothing retained to replay). Re-read state; the stream then goes on live.
     Reseed {
         error: Option<Error>,
         last_slot: Option<u64>,
@@ -707,16 +707,17 @@ async fn run(
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         request = live.clone();
         // A stream that ended may have a gap (skill.md): resume from the last slot while the replay still holds it, else
-        // re-seed before going live: at confirmed or finalized, before any slot, or with a floor that cannot be read.
+        // re-seed before going live: at confirmed or finalized, before any slot, with a floor that cannot be read, or with
+        // none (an answer with no first_available: nothing is retained to replay).
         let mut error = None;
         if let (true, Some(slot)) = (can_resume, last_slot) {
             let floor = client
                 .clone()
                 .subscribe_replay_info()
                 .await
-                .map(|r| r.first_available.unwrap_or(0));
+                .map(|r| r.first_available);
             match floor {
-                Ok(first) if slot >= first => {
+                Ok(Some(first)) if slot >= first => {
                     request.from_slot = Some(slot);
                     continue;
                 }

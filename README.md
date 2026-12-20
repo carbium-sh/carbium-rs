@@ -151,6 +151,10 @@ solana-sdk), encode it as base64 again and pass it to `send_transaction` with `e
 `get_signature_statuses` and resend the same bytes until the block height passes `swap.last_valid_block_height`. The
 crate never retries `send_transaction`. Quote again (never re-sign the old message) when the blockhash expires or when
 `swap` answers a route error that asks for a new quote (`-32095`, `-32074`, `-32081` to `-32083`, `-32096`, `-32093`).
+A `-32093` at HTTP 200 is final when its `error.data.code` is `lamports_short`, `payer_absent`, `payer_not_system` or a
+`token_*` code (the wallet cannot pay), and with `fee_payer` also `gasless_unsupported`, `gasless_not_to_sol` or a
+`gasless_payer_*` code; `gasless_out_short` needs a larger amount or less slippage; any other code still asks for a new
+quote.
 
 ## Errors and retries
 
@@ -171,7 +175,9 @@ The retry policy is the one published in skill.md and applies to every HTTP call
 of the server's hint (`retry-after-ms`, else `retryAfterMs` in the error's data, else `Retry-After`) and 250 ms doubling
 to 4 s, plus up to 250 ms of jitter; a hint is never cut, and a hint over `max_hint_ms` (30 s by default) is not waited
 for: the error comes back at once with it in `retry_after_ms()`; at most 4 attempts unless the published row says
-otherwise (a scan index behind: about 6 from 100 ms). `sendTransaction`, 401, 402 (credits exhausted), 403, bad params
+otherwise; a 500, 502, 503 or 504 on a read is retried (a 504 once), except a 502 `response too large`, a 504 `upstream_slow` and the 503s that say
+no quote service stands behind the endpoint (`quote upstream not configured`, `swap upstream not configured`, `quote
+plane upstream not configured`). `sendTransaction`, 401, 402 (credits exhausted), 403, bad params
 (apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried), unknown methods and
 every answer marked `retryable: false` are never retried. `ClientOptions { retry: None, .. }` turns retries off, and
 `RetryOptions { max_attempts, .. }` lowers the attempt count. Keys never appear in error messages, data, Debug output or
@@ -213,8 +219,10 @@ with price streams and a key with the QUOTE scope, -32001 otherwise): first the 
 header again, and after a reconnect the stream starts again with a snapshot that replaces your table. The client
 follows the server's close codes: it reconnects and binds every live subscription again after 1013, 1012, 1001 and
 network drops, reconnects once after 1008 `credits_exhausted`, retries a 429 handshake after its Retry-After, and stops
-with `SocketEvent::Fatal` on a key refusal. Nothing is replayed by the server after a disconnect: `SocketEvent::Reseed`
-comes after every reconnect, with `gap: true` after `stream_gap_reseed_required`. `signature_subscribe` fires once;
+with `SocketEvent::Fatal` on a key refusal, except a first handshake refused because the plan term ended: the account
+moves to Free within about a minute, so it waits a minute and tries once more. Nothing is replayed by the server after
+a disconnect: `SocketEvent::Reseed` comes after every reconnect, with `gap: true` after `stream_gap_reseed_required`.
+`signature_subscribe` fires once;
 after a reconnect, check `get_signature_statuses`. Dropping a `Subscription` ends it, and ending the last one closes
 the socket. `unsubscribe` returns before its frame is necessarily written, so a program that exits at once may not
 have told the server; closing the socket ends its subscriptions either way.
@@ -254,9 +262,10 @@ UNAUTHENTICATED, PERMISSION_DENIED, INVALID_ARGUMENT, UNIMPLEMENTED and on RESOU
 re-seeds on OUT_OF_RANGE and goes on live; any other end is retried after the larger of the table wait (2 s, 1 s while
 the service is still loading, or the server's retry-after) and a backoff from 2 s doubling to 30 s, plus up to 1 s of
 jitter, reset after any data. At processed commitment it resumes from the last slot seen when the retained floor
-(`SubscribeReplayInfo`) still holds it; when it cannot resume (another commitment, no slot seen yet, or a floor past the
-last slot or one that cannot be read) it asks you to re-seed before it goes live; a resume can replay one slot you
-already saw, so dedupe on slot and signature. The seven filter kinds the service serves (accounts, slots, transactions,
+(`SubscribeReplayInfo`) still holds it; when it cannot resume (another commitment, no slot seen yet, a floor past the
+last slot or one that cannot be read, or no floor at all: nothing retained to replay) it asks you to re-seed before it
+goes live; a resume can replay one slot you already saw, so dedupe on slot and signature. The seven filter kinds the
+service serves (accounts, slots, transactions,
 transactions_status, blocks, blocks_meta, entry) are the only ones offered, and shapes it refuses are refused before any
 call: cuckoo filters, `token_accounts`, `include_update_parent`, a bare transaction filter with nothing named, and
 `from_slot` above processed commitment. The unary calls are `get_slot`, `get_block_height`, `get_latest_blockhash`,
@@ -296,8 +305,9 @@ kind `Webhook` with reason `missing_header`, `bad_timestamp`, `stale`, `bad_secr
 ## Account API
 
 An account API key (`c_acct_…`, made on the dashboard) runs the account by API: service keys, webhooks, usage and
-records. Calls cost no credits; 600 per 10 minutes per key. Nothing here is retried: a 429 comes back with
-`retry_after_ms`.
+records. Calls cost no credits; 600 per 10 minutes per key. Nothing here is retried: a 503, or a 429 with its
+Retry-After in `retry_after_ms`, comes back retryable (back off, then retry); a 429 with no retry hint, such as the
+sign-up registration cap, does not.
 
 ```rust,no_run
 # async fn run(wallet: String) -> Result<(), Box<dyn std::error::Error>> {

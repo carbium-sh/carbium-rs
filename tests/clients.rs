@@ -56,11 +56,14 @@ async fn account_api_sends_bearer_maps_json_and_text_errors_and_takes_the_test_r
         )
     );
     assert_eq!(
-        (e.retry_after_ms(), e.request_id()),
-        (Some(37_000), Some("rid-2"))
+        (e.retry_after_ms(), e.request_id(), e.is_retryable()),
+        (Some(37_000), Some("rid-2"), true)
     );
     let e = a.keys().create(Some("x"), None).await.unwrap_err();
-    assert_eq!((e.kind(), e.http_status()), (ErrorKind::Account, 415));
+    assert_eq!(
+        (e.kind(), e.http_status(), e.is_retryable()),
+        (ErrorKind::Account, 415, false)
+    );
     assert!(e.message().contains("Content-Type"), "{e}");
     assert_eq!(s.seen()[2].json(), json!({ "name": "x" }));
     let r = a.webhooks().test(7).await.unwrap();
@@ -76,6 +79,44 @@ async fn account_api_sends_bearer_maps_json_and_text_errors_and_takes_the_test_r
         ErrorKind::Auth
     );
     assert!(!format!("{a:?}").contains(&account_key()), "{a:?}");
+}
+
+/// account.md: a 429 with Retry-After is retryable (back off, then retry); one with no retry hint, the sign-up
+/// registration cap, is not retried sooner. The client itself never retries.
+#[tokio::test]
+async fn an_account_429_with_no_retry_hint_is_not_retryable_and_one_with_retry_after_is() {
+    let s = Planted::start(vec![
+        Reply::json(
+            429,
+            json!({ "error": "rate_limited", "message": "registration cap (ip)" }),
+        )
+        .into(),
+        Reply::json(
+            429,
+            json!({ "error": "rate_limited", "message": "too many calls" }),
+        )
+        .header("retry-after", "5")
+        .into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    let e = a.account().balance().await.unwrap_err();
+    assert_eq!(
+        (e.http_status(), e.is_retryable(), e.retry_after_ms()),
+        (429, false, None)
+    );
+    assert!(e.message().contains("registration cap (ip)"), "{e}");
+    let e = a.account().balance().await.unwrap_err();
+    assert_eq!(
+        (e.http_status(), e.is_retryable(), e.retry_after_ms()),
+        (429, true, Some(5000))
+    );
+    assert!(e.message().contains("too many calls"), "{e}");
+    assert_eq!(s.count(), 2, "the client sent a call again");
 }
 
 #[tokio::test]

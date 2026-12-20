@@ -70,6 +70,13 @@ fn field<'a>(data: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     data.and_then(|d| d.as_object()).and_then(|o| o.get(key))
 }
 
+/// The 503s that say no quote service stands behind the endpoint (quote, swap, prices and health).
+const NOT_CONFIGURED: [&str; 3] = [
+    "quote upstream not configured",
+    "swap upstream not configured",
+    "quote plane upstream not configured",
+];
+
 /// -32005 refusing a price stream because the account holds all its plan includes: waiting cannot free one (skill.md).
 pub(crate) const FULL_PRICE_STREAMS: &str = "holds all the price streams";
 
@@ -86,16 +93,10 @@ pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
         return None; // the door says waiting cannot help
     }
     match status {
-        429 => Some(if code == Some(-32010) {
-            plan(100, 5000, 6)
-        } else {
-            STANDARD
-        }),
-        425 => Some(plan(0, 0, 2)), // early data refused, nothing was forwarded
+        429 | 500 => Some(STANDARD), // a 429, a scan index behind (-32010) too, and a 5xx on a read: 4 attempts
+        425 => Some(plan(0, 0, 2)),  // early data refused, nothing was forwarded
         502 => (!msg.contains("response too large")).then_some(STANDARD),
-        503 if msg.starts_with("upstream RPC unavailable") => Some(plan(2000, 8000, 4)),
-        503 if msg == "compat verbs not initialised" => Some(plan(250, 4000, 3)),
-        503 if msg.starts_with("quote upstream not configured") => None, // no quote service behind it: stop (skill.md)
+        503 if NOT_CONFIGURED.iter().any(|stop| msg.starts_with(stop)) => None, // no quote service behind it: stop (skill.md)
         503 => Some(STANDARD),
         504 => (!msg.starts_with("upstream_slow")).then_some(plan(250, 4000, 2)),
         200 if field(ctx.data, "reason").is_some() => None, // a door policy answer at 200 is final
@@ -123,7 +124,7 @@ pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
                 msg,
                 "Internal error" | "das upstream refused the request" | "upstream internal error"
             )
-            .then_some(plan(250, 4000, 2)),
+            .then_some(STANDARD),
             -32010 => msg
                 .contains("peer refused the copy")
                 .then_some(plan(20_000, 20_000, 2)),

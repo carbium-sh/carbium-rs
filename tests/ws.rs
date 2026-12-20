@@ -30,6 +30,8 @@ enum Ctl {
 #[derive(Default, Clone)]
 struct FakeOptions {
     refuse: Option<(u16, Vec<(&'static str, &'static str)>)>,
+    /// The body of each refused handshake, "refused" when unset.
+    refusal: Option<&'static str>,
     refuse_first: Option<usize>,
     ack_delay_ms: u64,
     refuse_binds: usize,
@@ -111,7 +113,8 @@ impl Fake {
                             for (k, v) in extra {
                                 refused = refused.header(*k, *v);
                             }
-                            return Err(refused.body(Some("refused".into())).unwrap());
+                            let body = opts.refusal.unwrap_or("refused");
+                            return Err(refused.body(Some(body.into())).unwrap());
                         }
                         if opts.refuse_numbers.contains(&n) {
                             return Err(http::Response::builder()
@@ -426,6 +429,41 @@ async fn a_401_handshake_is_fatal_at_once_with_its_status() {
     assert_eq!((e.kind(), e.http_status()), (ErrorKind::Auth, 401));
     until("the fatal event", 3000, || fatals(&events).len() == 1).await;
     assert_eq!(f.handshakes().len(), 1);
+}
+
+/// websocket.md: after "the plan term ended" the account moves to Free within about a minute and the key works then,
+/// so a first such refusal waits a minute and tries once more; a second is fatal, as every other key refusal. On
+/// tokio's paused clock, so the minute passes at once.
+#[tokio::test(start_paused = true)]
+async fn a_first_handshake_refused_because_the_plan_term_ended_waits_a_minute_and_tries_once_more_a_second_is_fatal()
+ {
+    let f = Fake::start(FakeOptions {
+        refuse: Some((401, vec![])),
+        refusal: Some(
+            r#"{"jsonrpc":"2.0","error":{"code":-32001,"message":"api key suspended: the plan term ended; renew on the dashboard"}}"#,
+        ),
+        ..Default::default()
+    })
+    .await;
+    let (socket, events) = socket(&f.url, Carrier::Header);
+    let t0 = tokio::time::Instant::now();
+    let e = socket.slot_subscribe().unwrap().ready().await.unwrap_err();
+    let waited = t0.elapsed();
+    assert_eq!(
+        (e.kind(), e.http_status(), e.message(), f.handshakes().len()),
+        (
+            ErrorKind::Auth,
+            401,
+            "websocket handshake refused: unknown, suspended or revoked key, or no websocket scope",
+            2
+        ),
+        "fatal on the second handshake"
+    );
+    assert!(
+        (Duration::from_secs(60)..Duration::from_secs(61)).contains(&waited),
+        "the second handshake came after {waited:?}, want a minute"
+    );
+    until("the fatal event", 3000, || fatals(&events).len() == 1).await;
 }
 
 /// skill-websocket.md: a 1006 (a drop, nothing listening) reconnects with backoff to 30 s. Five in a row ended the

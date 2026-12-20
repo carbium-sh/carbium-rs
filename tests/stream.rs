@@ -43,7 +43,8 @@ struct State {
     pings: usize,
     script: VecDeque<Vec<Act>>,
     pong: bool,
-    first_available: u64,
+    /// The replay floor SubscribeReplayInfo answers; None answers with no first_available (nothing retained).
+    first_available: Option<u64>,
     refuse_open: Option<(Code, &'static str)>,
     replay_fails: bool,
     incoming_closed: usize,
@@ -186,7 +187,7 @@ impl Geyser for Fake {
             return Err(Status::unavailable("replay info is not available"));
         }
         Ok(Response::new(SubscribeReplayInfoResponse {
-            first_available: Some(self.0.lock().unwrap().first_available),
+            first_available: self.0.lock().unwrap().first_available,
         }))
     }
     async fn ping(&self, r: Request<PingRequest>) -> Result<Response<PongResponse>, Status> {
@@ -616,7 +617,7 @@ async fn the_backoff_starts_at_2_s_doubles_and_resets_after_data() {
             .push_back(vec![Act::End(Code::Unavailable, "restart")]);
         st.script
             .push_back(vec![Act::Slot(9), Act::End(Code::Unavailable, "restart")]);
-        st.first_available = 0;
+        st.first_available = Some(0);
     }
     let c = client(&fake).await;
     let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
@@ -664,7 +665,7 @@ async fn a_retry_resumes_from_the_last_slot_when_the_floor_allows_and_reseeds_wh
                 Act::Slot(105),
                 Act::End(Code::Unavailable, "restart"),
             ]);
-            st.first_available = floor;
+            st.first_available = Some(floor);
         }
         let c = client(&fake).await;
         let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
@@ -813,7 +814,7 @@ async fn a_transaction_status_update_records_the_slot_a_retry_resumes_from() {
             Act::TxStatus(105),
             Act::End(Code::Unavailable, "restart"),
         ]);
-        st.first_available = 100;
+        st.first_available = Some(100);
     }
     let c = client(&fake).await;
     let mut statuses = StreamFilters::default();
@@ -858,6 +859,40 @@ async fn a_failed_floor_read_reseeds_before_going_live() {
         "{seen:?}"
     );
     assert_eq!(fake.0.lock().unwrap().subscribes[1].1.from_slot, None);
+}
+
+/// stream.md: an answer with no first_available means nothing is retained to replay: re-seed and go live with no
+/// from_slot (it read the floor as slot 0 and resumed over the gap).
+#[tokio::test]
+async fn a_floor_answer_with_no_first_available_reseeds_before_going_live() {
+    let fake = Fake::default();
+    fake.0
+        .lock()
+        .unwrap()
+        .script
+        .push_back(vec![Act::Slot(105), Act::End(Code::Unavailable, "restart")]);
+    let c = client(&fake).await;
+    let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
+    let seen = events_until(&mut s, 6000, |e| {
+        e.iter()
+            .filter(|x| matches!(x, StreamEvent::Connected { .. }))
+            .count()
+            == 2
+    })
+    .await;
+    assert!(
+        seen.iter().any(|x| matches!(
+            x,
+            StreamEvent::Reseed {
+                error: None,
+                last_slot: Some(105)
+            }
+        )),
+        "{seen:?}"
+    );
+    let st = fake.0.lock().unwrap();
+    assert!(st.calls.contains(&"SubscribeReplayInfo".to_string()));
+    assert_eq!(st.subscribes[1].1.from_slot, None, "resumed with no floor");
 }
 
 #[tokio::test]

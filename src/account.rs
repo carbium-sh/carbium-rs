@@ -1,6 +1,7 @@
 //! The account API at carbium.sh/v1 with an account API key: service keys, webhooks, usage and the account's records.
-//! No call costs credits; 600 calls per 10 minutes per key. Never retried, because creates are not safe to repeat:
-//! a 429 comes back with retry_after_ms.
+//! No call costs credits; 600 calls per 10 minutes per key. Never retried, because creates are not safe to repeat: a
+//! 503, or a 429 with its Retry-After in retry_after_ms, comes back retryable (back off, then retry); a 429 with no retry
+//! hint, such as the sign-up registration cap, does not.
 
 use std::fmt;
 use std::time::Duration;
@@ -569,10 +570,11 @@ impl CarbiumAccount {
         )
         .await?;
         if a.status >= 400 {
+            let hint = a.retry_after_ms();
             return Err(a
                 .error(ErrorKind::Account, name, "error", &["message"])
-                .with_retryable(a.status == 503)
-                .with_retry_after(a.retry_after_ms())
+                .with_retryable(a.status == 503 || a.status == 429 && hint.is_some())
+                .with_retry_after(hint)
                 .with_request_id(a.request_id()));
         }
         a.read(ErrorKind::Account, name)

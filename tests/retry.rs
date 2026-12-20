@@ -204,19 +204,120 @@ async fn case_07_send_transaction_is_never_retried_even_on_a_503() {
     assert_eq!(e.method(), Some("sendTransaction"));
 }
 
-/// skill.md: 503 quote upstream not configured means no quote service is behind the endpoint: stop.
+/// quote.md: the three 503 not-configured answers mean no quote service is behind the endpoint: stop. Another quote
+/// upstream 503 is momentary and retried.
 #[tokio::test]
-async fn a_503_quote_upstream_not_configured_is_sent_once() {
+async fn a_503_not_configured_is_sent_once_and_another_quote_upstream_503_is_retried() {
+    for msg in [
+        "quote upstream not configured",
+        "swap upstream not configured",
+        "quote plane upstream not configured",
+    ] {
+        let s = Planted::start(steps(vec![
+            rpc_err(503, -32011, msg, None),
+            rpc_ok(json!(1)),
+        ]))
+        .await;
+        let e = client(&s, Some(no_jitter()))
+            .get_slot(None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (s.count(), e.http_status(), e.message()),
+            (1, 503, format!("{msg} (x-request-id: rid-1)").as_str()),
+            "{msg}"
+        );
+    }
     let s = Planted::start(steps(vec![
-        rpc_err(503, -32011, "quote upstream not configured", None),
+        rpc_err(503, -32011, "quote upstream stale", None),
         rpc_ok(json!(1)),
     ]))
     .await;
+    let slot = client(&s, Some(no_jitter())).get_slot(None).await.unwrap();
+    assert_eq!((slot.as_u64(), s.count()), (Some(1), 2));
+}
+
+/// das.md: 503 compat verbs not initialised and 200 -32603 Internal error or das upstream refused the request get at
+/// most 4 attempts; another -32603 is final.
+#[tokio::test]
+async fn the_guides_at_most_4_rows_are_tried_4_times() {
+    for (status, code, msg) in [
+        (503, -32011, "compat verbs not initialised"),
+        (200, -32603, "Internal error"),
+        (200, -32603, "das upstream refused the request"),
+    ] {
+        let s = Planted::start(steps(vec![rpc_err(status, code, msg, None)])).await;
+        let e = client(&s, Some(no_jitter()))
+            .get_slot(None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (s.count(), e.http_status(), e.message(), e.is_retryable()),
+            (
+                4,
+                status,
+                format!("{msg} (x-request-id: rid-4)").as_str(),
+                true
+            ),
+            "{msg}"
+        );
+    }
+    let s = Planted::start(steps(vec![rpc_err(200, -32603, "boom", None)])).await;
     let e = client(&s, Some(no_jitter()))
         .get_slot(None)
         .await
         .unwrap_err();
-    assert_eq!((s.count(), e.http_status()), (1, 503));
+    assert_eq!((s.count(), e.message()), (1, "boom (x-request-id: rid-1)"));
+}
+
+/// rpc.md: 503 upstream RPC unavailable waits its Retry-After, then the standard backoff (it climbed 2, 4, 8 s).
+#[tokio::test]
+async fn upstream_rpc_unavailable_waits_its_retry_after_then_the_standard_backoff() {
+    let unavailable = rpc_err(503, -32011, "upstream RPC unavailable, retry later", None);
+    let s = Planted::start(steps(vec![
+        unavailable.clone().header("retry-after", "2"),
+        unavailable,
+        rpc_ok(json!(7)),
+    ]))
+    .await;
+    let slot = client(&s, Some(no_jitter())).get_slot(None).await.unwrap();
+    assert_eq!((slot.as_u64(), s.count()), (Some(7), 3));
+    assert!(
+        (2000..2600).contains(&s.gap_ms(0)),
+        "waited {} ms, want the 2000 ms header",
+        s.gap_ms(0)
+    );
+    assert!(
+        (500..1000).contains(&s.gap_ms(1)),
+        "waited {} ms, want the standard 500 ms",
+        s.gap_ms(1)
+    );
+}
+
+/// skill.md: retry a 5xx on a read; a send is never sent twice.
+#[tokio::test]
+async fn a_500_on_a_read_is_retried_and_on_a_send_is_not() {
+    let s = Planted::start(steps(vec![
+        rpc_err(500, -32603, "Internal error", None),
+        rpc_ok(json!(5)),
+    ]))
+    .await;
+    let slot = client(&s, Some(no_jitter())).get_slot(None).await.unwrap();
+    assert_eq!((slot.as_u64(), s.count()), (Some(5), 2));
+    let send = Planted::start(steps(vec![rpc_err(500, -32603, "Internal error", None)])).await;
+    let e = client(&send, Some(no_jitter()))
+        .send_transaction("AQ==", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (send.count(), e.http_status(), e.method(), e.message()),
+        (
+            1,
+            500,
+            Some("sendTransaction"),
+            "Internal error (x-request-id: rid-1)"
+        )
+    );
 }
 
 #[tokio::test]
@@ -263,7 +364,8 @@ async fn case_09_a_hint_above_max_hint_ms_is_not_waited_for_and_the_error_carrie
 }
 
 #[tokio::test]
-async fn case_12_the_scan_index_row_gets_6_tries_by_default_and_the_caller_cap_lowers_it() {
+/// rpc.md: a scan index behind (429 -32010) carries Retry-After and gets at most 4 attempts, as every 429.
+async fn case_12_the_scan_index_row_gets_4_tries_by_default_and_the_caller_cap_lowers_it() {
     let row = rpc_err(
         429,
         -32010,
@@ -276,7 +378,12 @@ async fn case_12_the_scan_index_row_gets_6_tries_by_default_and_the_caller_cap_l
         .get_program_accounts("p", None)
         .await
         .unwrap_err();
-    assert_eq!((e.kind(), s.count()), (ErrorKind::RateLimit, 6));
+    assert_eq!((e.kind(), s.count()), (ErrorKind::RateLimit, 4));
+    let gaps: Vec<u128> = (0..3).map(|i| s.gap_ms(i)).collect();
+    assert!(
+        gaps[0] >= 250 && gaps[1] >= 500 && gaps[2] >= 1000,
+        "waited {gaps:?} ms, want the standard 250, 500, 1000"
+    );
     let capped = RetryOptions {
         max_attempts: Some(2),
         ..no_jitter()
@@ -285,7 +392,20 @@ async fn case_12_the_scan_index_row_gets_6_tries_by_default_and_the_caller_cap_l
         .get_program_accounts("p", None)
         .await
         .unwrap_err();
-    assert_eq!(s.count(), 8);
+    assert_eq!(s.count(), 6, "4 + 2");
+    let raised = RetryOptions {
+        max_attempts: Some(9),
+        ..no_jitter()
+    };
+    client(&s, Some(raised))
+        .get_program_accounts("p", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        s.count(),
+        10,
+        "4 + 2 + 4: max_attempts never raises a row's count"
+    );
 }
 
 #[tokio::test]
@@ -414,8 +534,9 @@ fn every_row_of_the_retry_table() {
         (
             "429 -32010",
             row("getSlot", 429, Some(-32010), "", None, None),
-            p(100, 5000, 6),
+            std,
         ),
+        ("500", row("getSlot", 500, None, "", None, None), std),
         (
             "429 other",
             row("getSlot", 429, Some(-32005), "", None, None),
@@ -442,7 +563,7 @@ fn every_row_of_the_retry_table() {
                 None,
                 None,
             ),
-            p(2000, 8000, 4),
+            std,
         ),
         (
             "503 compat verbs",
@@ -454,7 +575,43 @@ fn every_row_of_the_retry_table() {
                 None,
                 None,
             ),
-            p(250, 4000, 3),
+            std,
+        ),
+        (
+            "503 quote upstream not configured",
+            row(
+                "getSlot",
+                503,
+                None,
+                "quote upstream not configured",
+                None,
+                None,
+            ),
+            None,
+        ),
+        (
+            "503 swap upstream not configured",
+            row(
+                "getSlot",
+                503,
+                None,
+                "swap upstream not configured",
+                None,
+                None,
+            ),
+            None,
+        ),
+        (
+            "503 quote plane upstream not configured",
+            row(
+                "getSlot",
+                503,
+                None,
+                "quote plane upstream not configured",
+                None,
+                None,
+            ),
+            None,
         ),
         (
             "503",
@@ -579,7 +736,7 @@ fn every_row_of_the_retry_table() {
         (
             "200 -32603 internal",
             row("getSlot", 200, Some(-32603), "Internal error", None, None),
-            p(250, 4000, 2),
+            std,
         ),
         (
             "200 -32603 das refused",
@@ -591,7 +748,7 @@ fn every_row_of_the_retry_table() {
                 None,
                 None,
             ),
-            p(250, 4000, 2),
+            std,
         ),
         (
             "200 -32603 upstream internal",
@@ -603,7 +760,7 @@ fn every_row_of_the_retry_table() {
                 None,
                 None,
             ),
-            p(250, 4000, 2),
+            std,
         ),
         (
             "200 -32603 other",
