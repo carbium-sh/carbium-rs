@@ -694,6 +694,32 @@ async fn a_dca_refusal_at_200_is_an_error_its_codes_retryable_and_an_empty_body_
 }
 
 #[tokio::test]
+async fn the_dca_codes_internal_and_swap_tag_not_applied_are_retryable_and_same_mint_is_not() {
+    for (status, code, retryable) in [
+        (200, "internal", true),
+        (500, "internal", true),
+        (200, "swap_tag_not_applied", true),
+        (200, "same_mint", false),
+    ] {
+        let s = Planted::start(vec![
+            Reply::json(status, json!({ "ok": false, "err": code })).into(),
+        ])
+        .await;
+        let d = CarbiumDca::new(DcaOptions {
+            base_url: s.url.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let e = d.health().await.unwrap_err();
+        assert_eq!(
+            (e.http_status(), e.is_retryable(), s.count()),
+            (status, retryable, 1),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_token_row_decodes_the_live_shape() {
     let row = json!({ "mint": "m", "symbol": "", "name": "", "decimals": 6, "logo_url": null, "logo_status": "broken_perm", "is_token22": false,
         "daily_volume_usd": null, "first_seen_at": 1_763_000_000_000u64, "last_seen_at": 1_763_000_100_000u64, "supply": "1000", "mint_authority": null,

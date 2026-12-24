@@ -973,10 +973,10 @@ impl Records<'_> {
     }
     /// POST /v1/billing/crypto-intent with a full key: credits on the running paid plan, as one USDC or USDT payment to
     /// make. With `payer` the answer carries `tx`, an unsigned transaction for that wallet to sign; nothing here signs or
-    /// sends it. Before signing `tx`, check it as step 3 of the crypto-intent steps at <https://carbium.sh/skill.md> says,
-    /// with `blocks` in place of `months`: its one `TransferChecked` moves the plan's `amount_minor` from `GET /v1/plans`
-    /// × `blocks` × 10,000 to the token account of Carbium's wallet as the guide prints it, never the answer's own amount
-    /// or recipient. Any other body from a key is 403, and over 10 in 10 minutes 429.
+    /// sends it. Before signing `tx`, check it as step 3 of the crypto-intent steps at
+    /// <https://carbium.sh/skill/account.md> says, with `blocks` in place of `months`: its one `TransferChecked` moves
+    /// the plan's `amount_minor` from `GET /v1/plans` × `blocks` × 10,000 to the token account of Carbium's wallet as the
+    /// guide prints it, never the answer's own amount or recipient. Any other body from a key is 403, and over 10 in 10 minutes 429.
     pub async fn create_crypto_intent(
         &self,
         request: &CreditsIntentRequest,

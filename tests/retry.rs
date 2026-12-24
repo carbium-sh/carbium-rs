@@ -722,6 +722,42 @@ fn every_row_of_the_retry_table() {
             std,
         ),
         (
+            "200 -32011 history index",
+            row(
+                "getSignaturesForAddress",
+                200,
+                Some(-32011),
+                "address history index temporarily unavailable, retry",
+                Some(json!({ "reason": "HISTORY_INDEX_UNAVAILABLE", "retryable": true })),
+                None,
+            ),
+            p(1000, 4000, 4),
+        ),
+        (
+            "200 -32011 history index, retryable false",
+            row(
+                "getSignaturesForAddress",
+                200,
+                Some(-32011),
+                "address history index temporarily unavailable, retry",
+                Some(json!({ "reason": "HISTORY_INDEX_UNAVAILABLE", "retryable": false })),
+                None,
+            ),
+            None,
+        ),
+        (
+            "200 -32011 history index on a send",
+            row(
+                "sendTransaction",
+                200,
+                Some(-32011),
+                "address history index temporarily unavailable, retry",
+                Some(json!({ "reason": "HISTORY_INDEX_UNAVAILABLE" })),
+                None,
+            ),
+            None,
+        ),
+        (
             "200 -32011 other",
             row(
                 "getAsset",

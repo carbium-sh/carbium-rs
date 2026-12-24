@@ -52,12 +52,14 @@ pub const ROUTES: &[&str] = &[
 ];
 
 /// Error codes worth sending again later, whatever the HTTP status.
-const RETRYABLE_CODES: [&str; 5] = [
+const RETRYABLE_CODES: [&str; 7] = [
     "rate_limited",
     "rate_limited_open",
     "rpc_unavailable",
     "quote_unavailable",
     "door_busy",
+    "internal",
+    "swap_tag_not_applied",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -116,7 +118,8 @@ pub struct DcaOpenRequest {
         serialize_with = "decimal_opt"
     )]
     pub min_out_e6: Option<u64>,
-    /// A maximum price; exclusive with min_out_e6.
+    /// The most whole input tokens per whole output token, not base units; exclusive with min_out_e6. It holds no
+    /// fraction: set a price like 0.0014 with min_out_e6.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "decimal_opt"
@@ -136,7 +139,7 @@ pub struct DcaUpdateRequest {
         serialize_with = "decimal_opt"
     )]
     pub min_out_e6: Option<u64>,
-    /// Some(None) clears the maximum price.
+    /// As in [`DcaOpenRequest`]; Some(None) clears the maximum price.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "decimal_or_null"
@@ -551,6 +554,7 @@ impl CarbiumDca {
         self.post("close", "/close", request).await
     }
     /// POST /send: relays a transaction this API built, once the owner's wallet signed it. Sent once, never retried.
+    /// After `internal` or `dca_unavailable`, read the position before sending again.
     pub async fn send(&self, request: &DcaSendRequest) -> Result<DcaSent> {
         self.post("send", "/send", request).await
     }

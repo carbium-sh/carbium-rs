@@ -80,6 +80,9 @@ const NOT_CONFIGURED: [&str; 3] = [
 /// -32005 refusing a price stream because the account holds all its plan includes: waiting cannot free one (skill.md).
 pub(crate) const FULL_PRICE_STREAMS: &str = "holds all the price streams";
 
+/// The reason of a history page refused for now: per call inside a batch, never the whole batch's refusal.
+pub(crate) const HISTORY_INDEX_UNAVAILABLE: &str = "HISTORY_INDEX_UNAVAILABLE";
+
 /// Whether a failed call is retried and with which backoff; None means it is not sent again. Rules in order.
 pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
     let (status, code, msg) = (ctx.http_status, ctx.code, ctx.message);
@@ -99,6 +102,11 @@ pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
         503 if NOT_CONFIGURED.iter().any(|stop| msg.starts_with(stop)) => None, // no quote service behind it: stop (skill.md)
         503 => Some(STANDARD),
         504 => (!msg.starts_with("upstream_slow")).then_some(plan(250, 4000, 2)),
+        200 if code == Some(-32011)
+            && field(ctx.data, "reason").is_some_and(|r| r == HISTORY_INDEX_UNAVAILABLE) =>
+        {
+            Some(plan(1000, 4000, 4)) // a history page inside a batch: 1 s when no hint comes with it
+        }
         200 if field(ctx.data, "reason").is_some() => None, // a door policy answer at 200 is final
         200 => match code? {
             -32602 => msg

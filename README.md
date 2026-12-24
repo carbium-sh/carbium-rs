@@ -82,7 +82,7 @@ A result number is a `serde_json::Number`: an integer stays exact (read it with 
 fraction. Token amounts and quote-plane amounts are decimal strings. Token scans (`getTokenAccountsByOwner`,
 `getTokenAccountsByDelegate`) are billed by rows, 1 credit for 20 then 1 per row, up to 9,981 credits;
 `getProgramAccounts` costs 10; a `getTransactionsForAddress` walk costs 1 plus 1 per upstream call after the first, up
-to 1,025 at `limit` 1000. Name a mint, keep `limit` small, and read the method notes at https://carbium.sh/skill.md
+to 1,025 at `limit` 1000. Name a mint, keep `limit` small, and read "Scans" in https://carbium.sh/skill/rpc.md
 before running one in a loop.
 
 ### Swap: quote, build, sign with your own wallet, send
@@ -134,7 +134,7 @@ Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee l
 
 Quote with `quote`. The old REST path `GET /cq1/quote` is no longer offered, and with it went `Carbium::cq1_quote`,
 the `Cq1Quote`, `Cq1RouteLeg` and `Cq1SwapInfo` types and `REST_ROUTES`; to move off it, see
-"Moving off `GET /cq1/quote`" in https://carbium.sh/skill.md.
+"Moving off `GET /cq1/quote`" in https://carbium.sh/skill/quote.md.
 
 Check a swap transaction before your wallet signs it: a tampered answer can take more than the quote says. Sign only a
 version 0 transaction that your wallet alone signs and pays for and that holds nothing but a compute-unit limit and price
@@ -171,15 +171,18 @@ Every failure is a `carbium::Error`:
 | `request_id()` | `x-request-id`, to quote to support |
 | `data()` | `error.data` as served |
 
-The retry policy is the one published in skill.md and applies to every HTTP call on services.carbium.sh: wait the larger
-of the server's hint (`retry-after-ms`, else `retryAfterMs` in the error's data, else `Retry-After`) and 250 ms doubling
+The retry policy is "One retry and backoff policy (all planes)" in https://carbium.sh/skill/account.md and applies to
+every HTTP call on services.carbium.sh: wait the larger of the server's hint
+(`retry-after-ms`, else `retryAfterMs` in the error's data, else `Retry-After`) and 250 ms doubling
 to 4 s, plus up to 250 ms of jitter; a hint is never cut, and a hint over `max_hint_ms` (30 s by default) is not waited
 for: the error comes back at once with it in `retry_after_ms()`; at most 4 attempts unless the published row says
 otherwise; a 500, 502, 503 or 504 on a read is retried (a 504 once), except a 502 `response too large`, a 504 `upstream_slow` and the 503s that say
 no quote service stands behind the endpoint (`quote upstream not configured`, `swap upstream not configured`, `quote
 plane upstream not configured`). `sendTransaction`, 401, 402 (credits exhausted), 403, bad params
 (apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried), unknown methods and
-every answer marked `retryable: false` are never retried. `ClientOptions { retry: None, .. }` turns retries off, and
+every answer marked `retryable: false` are never retried. In a batch, only the calls refused with
+`HISTORY_INDEX_UNAVAILABLE` or `das upstream timed out` are sent again, within the same attempt count, and none when the
+batch holds a `sendTransaction`. `ClientOptions { retry: None, .. }` turns retries off, and
 `RetryOptions { max_attempts, .. }` lowers the attempt count. Keys never appear in error messages, data, Debug output or
 URLs: an endpoint or URL that carries a key or a token is refused, in any spelling: a key label (`c_serv_`, `c_acct_`,
 `whsec_`) anywhere in it, the subprotocol form `api-key.<key>`, or a parameter whose name is or ends in `api-key`,

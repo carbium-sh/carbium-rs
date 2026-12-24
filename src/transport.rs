@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use crate::error::{Code, Error, ErrorKind, Result, Secret, decode};
 use crate::generated::{Batch, Plane, method_spec};
 use crate::retry::{
-    RetryContext, RetryOptions, RetryPlan, backoff_delay_ms, decide_retry, server_hint_ms,
+    HISTORY_INDEX_UNAVAILABLE, RetryContext, RetryOptions, RetryPlan, backoff_delay_ms,
+    decide_retry, server_hint_ms,
 };
 
 /// The crate's version, sent in the solana-client header.
@@ -269,6 +270,8 @@ pub(crate) struct Answer {
     pub status: u16,
     pub body: Option<Value>,
     pub headers: HeaderMap,
+    /// The calls made so far, this one included.
+    attempt: u32,
 }
 
 #[derive(Serialize)]
@@ -492,7 +495,7 @@ impl Carbium {
         })
         .map_err(|e| Error::new(ErrorKind::Request, e.to_string()))?;
         let mcs = min_context_slot_of(params.as_ref());
-        let a = self.send(body, method, mcs, false).await?;
+        let a = self.send(body, method, mcs, false, 0).await?;
         let malformed = |what: &str| {
             Error::new(
                 ErrorKind::Upstream,
@@ -518,7 +521,8 @@ impl Carbium {
     /// breaks a door rule: an unserved method, a method that never batches, DAS mixed with other planes, more than
     /// two permit methods, more than one call that needs a compute permit (simulateTransaction, sendTransaction with
     /// preflight), more than two getBlock calls, or a body over the cap. A door refusal of the whole batch is an error;
-    /// a per-call error comes back in its own place.
+    /// a per-call error comes back in its own place. The calls refused with `HISTORY_INDEX_UNAVAILABLE` or
+    /// `das upstream timed out` are first asked again on the retry policy, unless the batch holds a sendTransaction.
     pub async fn batch(&self, calls: &[JsonRpcCall]) -> Result<Vec<Result<Value>>> {
         if calls.is_empty() || calls.len() > LIMITS.max_batch {
             return Err(Error::new(
@@ -600,12 +604,13 @@ impl Carbium {
             .collect();
         let body = serde_json::to_string(&requests)
             .map_err(|e| Error::new(ErrorKind::Request, e.to_string()))?;
-        let label = if calls.iter().any(|c| c.method == "sendTransaction") {
+        let holds_send = calls.iter().any(|c| c.method == "sendTransaction");
+        let label = if holds_send {
             "sendTransaction".to_string()
         } else {
             format!("batch({})", calls[0].method)
         };
-        let a = self.send(body, &label, None, true).await?;
+        let mut a = self.send(body, &label, None, true, 0).await?;
         let answers = match &a.body {
             Some(Value::Array(answers)) => answers,
             other => {
@@ -624,7 +629,7 @@ impl Carbium {
             let same = |el: &Value| {
                 error_of(el).is_some_and(|e| {
                     e.get("code") == first.get("code")
-                        && reason_of(e).is_some()
+                        && reason_of(e).is_some_and(|r| r != HISTORY_INDEX_UNAVAILABLE)
                         && reason_of(e) == reason_of(first)
                 })
             };
@@ -632,25 +637,76 @@ impl Carbium {
                 return Err(rpc_error(&label, a.status, first, &a.headers, None).0); // the door refused the whole batch
             }
         }
-        let by_id: HashMap<u64, &Value> = answers
+        let mut out: Vec<Result<Value>> = calls
             .iter()
-            .filter_map(|el| Some((el.get("id")?.as_u64()?, el)))
-            .collect();
-        Ok(calls
-            .iter()
-            .zip(first_id..)
-            .map(|(c, id)| match by_id.get(&id) {
-                None => Err(
+            .map(|c| {
+                Err(
                     Error::new(ErrorKind::Upstream, "no answer for this batch element")
                         .with_method(&c.method)
                         .with_status(a.status),
-                ),
-                Some(el) => match error_of(el) {
-                    Some(err) => Err(rpc_error(&c.method, a.status, err, &a.headers, None).0),
-                    None => Ok(el.get("result").cloned().unwrap_or(Value::Null)),
-                },
+                )
             })
-            .collect())
+            .collect();
+        let mut plans: Vec<Option<RetryPlan>> = vec![None; calls.len()];
+        let mut due: Vec<usize> = (0..calls.len()).collect();
+        // answers are held from here on: a resend that fails ends the loop and never the call
+        while let Some(Value::Array(answers)) = &a.body {
+            let by_id: HashMap<u64, &Value> = answers
+                .iter()
+                .filter_map(|el| Some((el.get("id")?.as_u64()?, el)))
+                .collect();
+            for &i in &due {
+                // no answer, or one with neither result nor error: the call keeps the error it has and is not asked again
+                let Some(el) = by_id
+                    .get(&requests[i].id)
+                    .filter(|el| error_of(el).is_some() || el.get("result").is_some())
+                else {
+                    plans[i] = None;
+                    continue;
+                };
+                (out[i], plans[i]) = match error_of(el) {
+                    Some(err) => {
+                        let (e, plan) =
+                            rpc_error(&calls[i].method, a.status, err, &a.headers, None);
+                        // the guide resends -32011 only, and a batch holding a send is never sent twice
+                        let again = !holds_send && e.code() == Some(&Code::Number(-32011));
+                        (Err(e), plan.filter(|_| again))
+                    }
+                    None => (Ok(el.get("result").cloned().unwrap_or(Value::Null)), None),
+                };
+            }
+            let mut wait = 0;
+            due.retain(|&i| {
+                let hint = out[i].as_ref().err().and_then(Error::retry_after_ms);
+                let ms = self.wait_ms(plans[i], a.attempt, hint);
+                wait = wait.max(ms.unwrap_or(0));
+                ms.is_some()
+            });
+            if due.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let again: Vec<&Request> = due.iter().map(|&i| &requests[i]).collect();
+            let Ok(body) = serde_json::to_string(&again) else {
+                break;
+            };
+            let label = format!("batch({})", calls[due[0]].method);
+            match self.send(body, &label, None, true, a.attempt).await {
+                Ok(next) => a = next,
+                Err(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// The wait before the next call, or None when `attempt` was the last one or the hint is over the limit.
+    fn wait_ms(&self, plan: Option<RetryPlan>, attempt: u32, hint: Option<u64>) -> Option<u64> {
+        let (plan, retry) = (plan?, self.retry?);
+        let most = retry
+            .max_attempts
+            .map_or(plan.max_attempts, |u| u.min(plan.max_attempts));
+        (attempt < most && hint.is_none_or(|h| h <= retry.max_hint_ms))
+            .then(|| backoff_delay_ms(&plan, attempt, hint, retry.random))
     }
 
     async fn attempt(
@@ -673,12 +729,14 @@ impl Carbium {
         Ok((status, headers, res.text().await?))
     }
 
+    /// `attempt` is the number of calls already made for this request: 0, or a batch's count when it resends.
     pub(crate) async fn send(
         &self,
         body: String,
         method: &str,
         min_context_slot: Option<u64>,
         is_batch: bool,
+        mut attempt: u32,
     ) -> Result<Answer> {
         if body.len() > LIMITS.body_max_bytes {
             return Err(Error::new(
@@ -691,20 +749,6 @@ impl Carbium {
             )
             .with_method(method));
         }
-        let user_max = self.retry.map_or(Some(1), |r| r.max_attempts);
-        let max_hint_ms = self.retry.map_or(0, |r| r.max_hint_ms);
-        let random = self.retry.unwrap_or_default().random;
-        let stop = |plan: Option<RetryPlan>, attempt: u32| {
-            plan.is_none_or(|p| {
-                attempt >= user_max.map_or(p.max_attempts, |u| u.min(p.max_attempts))
-            })
-        };
-        let wait = |plan: Option<RetryPlan>, attempt: u32, hint: Option<u64>| {
-            tokio::time::sleep(Duration::from_millis(
-                plan.map_or(0, |p| backoff_delay_ms(&p, attempt, hint, random)),
-            ))
-        };
-        let mut attempt = 0;
         loop {
             attempt += 1;
             let (status, headers, text) = match self.attempt(&body).await {
@@ -719,7 +763,7 @@ impl Carbium {
                         data: None,
                         min_context_slot: None,
                     });
-                    if stop(plan, attempt) {
+                    let Some(ms) = self.wait_ms(plan, attempt, None) else {
                         let message = if e.is_timeout() {
                             format!(
                                 "the request timed out after {} ms",
@@ -732,8 +776,8 @@ impl Carbium {
                             .with_method(method)
                             .with_retryable(plan.is_some())
                             .with_cause(&e));
-                    }
-                    wait(plan, attempt, None).await;
+                    };
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
                     continue;
                 }
             };
@@ -743,6 +787,7 @@ impl Carbium {
                     status,
                     body: parsed,
                     headers,
+                    attempt,
                 };
                 let Some(err) = answer
                     .body
@@ -754,10 +799,10 @@ impl Carbium {
                 };
                 // a method-level error at 200: retried only on the rows the policy names
                 let (error, plan) = rpc_error(method, 200, err, &answer.headers, min_context_slot);
-                if stop(plan, attempt) || error.retry_after_ms().is_some_and(|h| h > max_hint_ms) {
+                let Some(ms) = self.wait_ms(plan, attempt, error.retry_after_ms()) else {
                     return Ok(answer); // the caller turns the error answer into its error, hint included
-                }
-                wait(plan, attempt, error.retry_after_ms()).await;
+                };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
                 continue;
             }
             let err_body = match &parsed {
@@ -788,10 +833,10 @@ impl Carbium {
                 &headers,
                 None,
             );
-            if stop(plan, attempt) || error.retry_after_ms().is_some_and(|h| h > max_hint_ms) {
+            let Some(ms) = self.wait_ms(plan, attempt, error.retry_after_ms()) else {
                 return Err(error);
-            }
-            wait(plan, attempt, error.retry_after_ms()).await;
+            };
+            tokio::time::sleep(Duration::from_millis(ms)).await;
         }
     }
 }
