@@ -31,6 +31,8 @@ enum Act {
     Slot(u64),
     TxStatus(u64),
     End(Code, &'static str),
+    /// Keeps the stream open for this long.
+    Hold(Duration),
     /// An end whose status carries a retry-after (seconds) in its metadata.
     EndRetryAfter(Code, &'static str, &'static str),
 }
@@ -121,6 +123,7 @@ impl Geyser for Fake {
             for act in acts {
                 match act {
                     Act::Slot(n) => drop(tx.send(Ok(slot_update(n))).await),
+                    Act::Hold(open_for) => tokio::time::sleep(open_for).await,
                     Act::TxStatus(n) => {
                         let status = SubscribeUpdateTransactionStatus {
                             slot: n,
@@ -603,6 +606,107 @@ async fn out_of_range_reseeds_and_goes_live_at_once() {
     assert_eq!(
         subs[1].1.from_slot, None,
         "a re-seed goes live, not from the old slot"
+    );
+}
+
+/// It subscribed as fast as the server answered. With one update between the gaps too: each start is charged.
+#[tokio::test]
+async fn a_gap_answered_again_and_again_waits_as_a_retry_after_the_first() {
+    for updates in [0, 1] {
+        let fake = Fake::default();
+        for _ in 0..20_000 {
+            let mut acts = vec![Act::End(Code::OutOfRange, "gap: re-seed required")];
+            if updates == 1 {
+                acts.insert(0, Act::Slot(500));
+            }
+            fake.0.lock().unwrap().script.push_back(acts);
+        }
+        let c = client(&fake).await;
+        let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
+        let mut events = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+            while let Some(e) = s.next().await {
+                match e {
+                    StreamEvent::Connected { .. } => events.push("connected".to_string()),
+                    StreamEvent::Reseed { .. } => events.push("read".into()),
+                    StreamEvent::Retry { delay_ms, .. } => events.push(format!("wait {delay_ms}")),
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        s.close();
+        let n = fake.0.lock().unwrap().subscribes.len();
+        assert!(
+            n <= 3 + updates,
+            "{n} subscribes in 4 s, {updates} updates each"
+        );
+        let third = if updates == 1 {
+            "wait 2000"
+        } else {
+            "wait 4000"
+        };
+        assert_eq!(
+            events[..7],
+            [
+                "connected",
+                "read",
+                "connected",
+                "wait 2000",
+                "read",
+                "connected",
+                third
+            ]
+        );
+    }
+}
+
+const GAP: Act = Act::End(Code::OutOfRange, "gap: re-seed required");
+
+fn connects(seen: &[StreamEvent]) -> usize {
+    seen.iter()
+        .filter(|e| matches!(e, StreamEvent::Connected { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_retry_between_two_gaps_keeps_the_count_and_a_close_in_the_wait_ends_the_stream_there() {
+    let fake = Fake::default();
+    fake.0.lock().unwrap().script.extend([
+        vec![GAP],
+        vec![Act::End(Code::Unavailable, "restart")],
+        vec![GAP],
+    ]);
+    let c = client(&fake).await;
+    let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
+    let seen = events_until(&mut s, 5000, |e| {
+        matches!(e.last(), Some(StreamEvent::Retry { delay_ms: 4000, .. }))
+    })
+    .await;
+    assert_eq!(connects(&seen), 3, "{seen:?}");
+    s.close();
+    let closed = tokio::time::Instant::now();
+    assert!(matches!(s.next().await, Some(StreamEvent::Stopped(None))));
+    assert!(s.next().await.is_none());
+    assert!(closed.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn a_gap_after_a_stream_that_ran_for_30_s_subscribes_again_at_once() {
+    let fake = Fake::default();
+    let held = vec![Act::Hold(Duration::from_secs(30)), GAP];
+    fake.0.lock().unwrap().script.extend([vec![GAP], held]);
+    let c = client(&fake).await;
+    let mut s = c.subscribe_with_reconnect(&slots(), no_jitter()).unwrap();
+    events_until(&mut s, 3000, |e| connects(e) == 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await; // the server holds the second stream now
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
+    let seen = events_until(&mut s, 1500, |e| connects(e) == 1).await;
+    assert!(
+        !seen.iter().any(|e| matches!(e, StreamEvent::Retry { .. })),
+        "{seen:?}"
     );
 }
 

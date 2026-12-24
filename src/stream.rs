@@ -600,7 +600,9 @@ async fn run(
     let mut last_slot = base.from_slot;
     let mut request = base;
     let (mut backoff_ms, mut attempt) = (2000u64, 0u32);
+    let mut gaps = 0u32; // in a row, on streams that ran for less than 30 s
     loop {
+        let opened_at = tokio::time::Instant::now();
         let mut got_data = false;
         let mut ended: Option<Status> = None;
         let opened = client
@@ -677,7 +679,28 @@ async fn run(
             attempt = 0;
         }
         attempt += 1;
-        if info.action == StreamAction::Reseed {
+        if opened_at.elapsed() >= Duration::from_secs(30) {
+            gaps = 0;
+        }
+        let gap = info.action == StreamAction::Reseed;
+        if gap {
+            gaps += 1;
+        }
+        if !gap || gaps > 1 {
+            let delay_ms = retry_delay_ms(info.retry_after_ms, backoff_ms, options.random);
+            backoff_ms = next_backoff_ms(backoff_ms);
+            let retry = StreamEvent::Retry {
+                error: error.clone(),
+                delay_ms,
+                attempt,
+            };
+            if tx.send(retry).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        // One gap subscribes again at once. The next in a row waited above, so the state is read right before going live.
+        if gap {
             if tx
                 .send(StreamEvent::Reseed {
                     error: Some(error),
@@ -691,20 +714,6 @@ async fn run(
             request = live.clone();
             continue;
         }
-        let delay_ms = retry_delay_ms(info.retry_after_ms, backoff_ms, options.random);
-        backoff_ms = next_backoff_ms(backoff_ms);
-        if tx
-            .send(StreamEvent::Retry {
-                error,
-                delay_ms,
-                attempt,
-            })
-            .await
-            .is_err()
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         request = live.clone();
         // A stream that ended may have a gap (skill.md): resume from the last slot while the replay still holds it, else
         // re-seed before going live: at confirmed or finalized, before any slot, with a floor that cannot be read, or with

@@ -262,20 +262,19 @@ while let Some(event) = live.next().await {
 The key travels as x-token metadata, never in the URL. `subscribe_with_reconnect` sends the whole filter set in the
 first message, pings every 10 s with never more than one pong outstanding, and follows the published rules: it stops on
 UNAUTHENTICATED, PERMISSION_DENIED, INVALID_ARGUMENT, UNIMPLEMENTED and on RESOURCE_EXHAUSTED for exhausted credits; it
-re-seeds on OUT_OF_RANGE and goes on live; any other end is retried after the larger of the table wait (2 s, 1 s while
-the service is still loading, or the server's retry-after) and a backoff from 2 s doubling to 30 s, plus up to 1 s of
-jitter, reset after any data. At processed commitment it resumes from the last slot seen when the retained floor
-(`SubscribeReplayInfo`) still holds it; when it cannot resume (another commitment, no slot seen yet, a floor past the
-last slot or one that cannot be read, or no floor at all: nothing retained to replay) it asks you to re-seed before it
-goes live; a resume can replay one slot you already saw, so dedupe on slot and signature. The seven filter kinds the
-service serves (accounts, slots, transactions,
-transactions_status, blocks, blocks_meta, entry) are the only ones offered, and shapes it refuses are refused before any
-call: cuckoo filters, `token_accounts`, `include_update_parent`, a bare transaction filter with nothing named, and
-`from_slot` above processed commitment. The unary calls are `get_slot`, `get_block_height`, `get_latest_blockhash`,
-`is_blockhash_valid`, `get_version`, `ping` and `subscribe_replay_info`; calls on one client run side by side.
-`subscribe` opens one plain stream with no reconnect, which you can `ping`. Updates wait in a small queue (32 frames): a
-slow reader slows the stream, and the service cuts a reader that takes nothing for 10 s. `close()` ends the events with
-`Stopped(None)`.
+re-seeds on OUT_OF_RANGE and goes on live; any other end, and an OUT_OF_RANGE that comes again within 30 s, is retried
+after the larger of the table wait (2 s, 1 s while the service is still loading, or the server's retry-after) and a
+backoff from 2 s doubling to 30 s, plus up to 1 s of jitter, reset after any data. At processed commitment it resumes
+from the last slot seen when the retained floor (`SubscribeReplayInfo`) still holds it; when it cannot resume (another
+commitment, no slot seen yet, a floor past the last slot or one that cannot be read, or no floor at all: nothing
+retained to replay) it asks you to re-seed before it goes live; a resume can replay one slot you already saw, so dedupe
+on slot and signature. The seven filter kinds the service serves (accounts, slots, transactions, transactions_status,
+blocks, blocks_meta, entry) are the only ones offered, and shapes it refuses are refused before any call: cuckoo
+filters, `token_accounts`, `include_update_parent`, a bare transaction filter with nothing named, and `from_slot` above
+processed commitment. The unary calls are `get_slot`, `get_block_height`, `get_latest_blockhash`, `is_blockhash_valid`,
+`get_version`, `ping` and `subscribe_replay_info`; calls on one client run side by side. `subscribe` opens one plain
+stream with no reconnect, which you can `ping`. Updates wait in a small queue (32 frames): a slow reader slows the
+stream, and the service cuts a reader that takes nothing for 10 s. `close()` ends the events with `Stopped(None)`.
 
 What the feature pulls in: the stock `yellowstone-grpc-client` 17.0.0 and `yellowstone-grpc-proto` 14.0.1, and through
 them tonic 0.14 (with native TLS roots), prost and `solana-pubkey`; the message types are re-exported as
