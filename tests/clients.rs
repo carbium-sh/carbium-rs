@@ -6,7 +6,7 @@ mod common;
 use carbium::account::{AccountOptions, CreatedKey, CreditsIntentRequest, UsageQuery};
 use carbium::dca::{
     DcaAmount, DcaFrequency, DcaInterval, DcaOpenRequest, DcaOptions, DcaQuoteRequest,
-    DcaSendRequest, DcaSent, DcaWithdrawRequest,
+    DcaSendRequest, DcaSent, DcaUpdateRequest, DcaWithdrawRequest,
 };
 use carbium::tokens::{TokenSearchOptions, TokensOptions};
 use carbium::{CarbiumAccount, CarbiumDca, CarbiumTokens, Code, ErrorKind};
@@ -255,6 +255,117 @@ async fn dca_api_maps_ok_false_sends_amounts_as_strings_and_the_key_in_x_api_key
     assert_eq!(s.seen()[2].path, "/quote?inputMint=a&outputMint=b&amount=5");
     assert_eq!(d.health().await.unwrap().keeper, "k");
     assert!(!format!("{d:?}").contains(&dca_key), "{d:?}");
+}
+
+#[tokio::test]
+async fn a_dca_opens_with_a_signer_of_its_own_only_when_the_caller_asks() {
+    let built = json!({
+        "ok": true, "txn_base64": "AQ==", "blockhash": "h", "last_valid_block_height": "5", "position": "p", "cost": { "feeLamports": "5000" },
+        "summary": {}, "authority": "a", "escrowAccount": "e", "index": 0, "plan": {}
+    });
+    let mut certified = built.clone();
+    certified["cost"]["signerDeposit"] = json!("2703025");
+    certified["signer"] = json!({ "address": "s", "certificate": "Y2VydA==" });
+    let quoted = json!({
+        "ok": true, "amount": "5", "out": "1", "minOut": "1", "rateE6": "1", "feeBps": 5, "inDecimals": 6, "outDecimals": 9, "valueUsdc": "5",
+        "limits": {}, "cost": { "requiredLamports": "9954495", "heldLamports": "1" }
+    });
+    let position = |debt: serde_json::Value| {
+        json!({
+            "address": "p", "owner": "o", "inMint": "a", "outMint": "b", "cyclesTotal": 2, "cyclesDone": 1, "intervalSecs": 60, "amountPerCycle": "5",
+            "active": true, "status": "active", "openedSlot": null, "openedSignature": null, "crank": "s", "middleDebt": debt
+        })
+    };
+    let debts = json!({ "ok": true, "owner": "o", "next": null, "positions": [position(json!({ "payer": "s", "owed": "2039280" })), position(json!(null))] });
+    let s = Planted::start(
+        [&certified, &built, &certified, &quoted, &debts]
+            .map(|a| Reply::json(200, a.clone()).into())
+            .into(),
+    )
+    .await;
+    let d = CarbiumDca::new(DcaOptions {
+        base_url: s.url.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let request = DcaOpenRequest {
+        owner: "o".into(),
+        input_mint: "a".into(),
+        output_mint: "b".into(),
+        cycles: 2,
+        amount: DcaAmount::PerCycle(5),
+        interval: DcaInterval::Seconds(60),
+        max_slippage_bps: None,
+        start_at: None,
+        index: None,
+        min_out_e6: None,
+        max_price: None,
+    };
+    let own = d.open_certified(&request).await.unwrap();
+    let signer = own.build.signer().unwrap();
+    assert_eq!(
+        (signer.address.as_str(), signer.certificate.as_str()),
+        ("s", "Y2VydA==")
+    );
+    assert_eq!(own.build.cost["signerDeposit"], "2703025");
+    let plain = d.open(&request).await.unwrap();
+    assert_eq!(plain.build.signer(), None);
+    let resumed = d
+        .update(&DcaUpdateRequest {
+            owner: "o".into(),
+            position: "p".into(),
+            paused: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(resumed.signer(), Some(signer));
+    let quote = DcaQuoteRequest {
+        input_mint: "a".into(),
+        output_mint: "b".into(),
+        amount: 5,
+        owner: Some("o".into()),
+        ..Default::default()
+    };
+    let q = d.quote_certified(&quote, 1000).await.unwrap();
+    assert_eq!(q.cost.unwrap()["requiredLamports"], "9954495");
+    let positions = d.positions("o", None).await.unwrap().positions;
+    let debt = positions[0].middle_debt().unwrap();
+    assert_eq!((debt.payer.as_str(), debt.owed.as_str()), ("s", "2039280"));
+    assert_eq!(positions[1].middle_debt(), None);
+    let body = json!({ "owner": "o", "inputMint": "a", "outputMint": "b", "cycles": 2, "amountPerCycle": "5", "intervalSecs": 60 });
+    let mut asked = body.clone();
+    asked["certified"] = json!(true);
+    let seen = s.seen();
+    assert_eq!((seen[0].json(), seen[1].json()), (asked, body));
+    assert_eq!(
+        seen[3].path,
+        "/quote?inputMint=a&outputMint=b&amount=5&owner=o&certified=true&cycles=1000"
+    );
+}
+
+#[tokio::test]
+async fn a_split_key_in_a_field_of_the_wrong_type_or_a_body_with_no_reason_is_cut_whole() {
+    let split = ["c_serv_", "AbCdEfGh\u{200b}TailTailTail"].concat();
+    let s = Planted::start(vec![
+        Reply::json(200, json!(split)).into(),
+        Reply::json(400, json!({ "message": split.replace('\u{200b}', "\0") })).into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    let e = a.keys().list().await.unwrap_err().to_string();
+    assert!(e.contains("c_serv_…") && !e.contains("Tail"), "{e}");
+    let d = CarbiumDca::new(DcaOptions {
+        base_url: s.url.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let e = d.health().await.unwrap_err().to_string();
+    assert!(e.contains("c_serv_…") && !e.contains("Tail"), "{e}");
 }
 
 #[tokio::test]
@@ -694,11 +805,13 @@ async fn a_dca_refusal_at_200_is_an_error_its_codes_retryable_and_an_empty_body_
 }
 
 #[tokio::test]
-async fn the_dca_codes_internal_and_swap_tag_not_applied_are_retryable_and_same_mint_is_not() {
+async fn dca_refusals_on_the_services_side_are_retryable_at_any_status_and_same_mint_is_not() {
     for (status, code, retryable) in [
         (200, "internal", true),
         (500, "internal", true),
         (200, "swap_tag_not_applied", true),
+        (200, "signer_unavailable", true),
+        (503, "signer_unavailable", true),
         (200, "same_mint", false),
     ] {
         let s = Planted::start(vec![

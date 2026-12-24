@@ -52,12 +52,13 @@ pub const ROUTES: &[&str] = &[
 ];
 
 /// Error codes worth sending again later, whatever the HTTP status.
-const RETRYABLE_CODES: [&str; 7] = [
+const RETRYABLE_CODES: [&str; 8] = [
     "rate_limited",
     "rate_limited_open",
     "rpc_unavailable",
     "quote_unavailable",
     "door_busy",
+    "signer_unavailable",
     "internal",
     "swap_tag_not_applied",
 ];
@@ -195,11 +196,30 @@ pub struct DcaBuild {
     /// A decimal string, as the API sends every u64.
     pub last_valid_block_height: String,
     pub position: String,
+    /// Lamports as decimal strings; signerDeposit on an open with a signer of its own.
     pub cost: Map<String, Value>,
     /// kind, owner, feePayer and instructions, with the build's own fields.
     pub summary: Map<String, Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The key made for one DCA alone, which sends its buys. Verify the certificate before the owner signs (keeperOf in the
+/// DCA guide's check.mjs).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct DcaSigner {
+    pub address: String,
+    /// The signature of Carbium's keeper for this signer, base64.
+    pub certificate: String,
+}
+
+impl DcaBuild {
+    /// The DCA's own signer: on an open made with [`CarbiumDca::open_certified`], and on an update that leaves such a
+    /// DCA running. None when the answer names none, or names one in another shape (`extra` holds it as served).
+    pub fn signer(&self) -> Option<DcaSigner> {
+        DcaSigner::deserialize(self.extra.get("signer")?).ok()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -263,7 +283,18 @@ pub struct DcaBuy {
     pub detail: Option<String>,
 }
 
-/// One position as the keeper sees it; the full field set rides in `fields`.
+/// What a close pays back for route accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct DcaMiddleDebt {
+    /// The key that paid for them: the DCA's own signer, or Carbium's keeper.
+    pub payer: String,
+    /// Lamports, as a decimal string.
+    pub owed: String,
+}
+
+/// One position as the keeper sees it; the full field set rides in `fields`. There `crank` is the key that sends the
+/// buys: the DCA's own signer while it runs, Carbium's keeper without one, the owner while paused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DcaPosition {
@@ -282,6 +313,13 @@ pub struct DcaPosition {
     pub opened_signature: Option<String>,
     #[serde(flatten)]
     pub fields: Map<String, Value>,
+}
+
+impl DcaPosition {
+    /// None when nothing is owed, or when it has another shape (`fields` holds `middleDebt` as served).
+    pub fn middle_debt(&self) -> Option<DcaMiddleDebt> {
+        DcaMiddleDebt::deserialize(self.fields.get("middleDebt")?).ok()
+    }
 }
 
 /// A position with its fills.
@@ -480,12 +518,30 @@ impl CarbiumDca {
 
     /// GET /quote: a price for one buy, the fee rate and the owner's limits.
     pub async fn quote(&self, request: &DcaQuoteRequest) -> Result<DcaQuote> {
+        self.quote_with(request, None).await
+    }
+    /// The same for a DCA of `cycles` buys with a signer of its own: with `owner` set, `cost` includes the SOL deposit
+    /// on it. Without an owner, or with SOL as the input, the API answers no `cost`.
+    pub async fn quote_certified(
+        &self,
+        request: &DcaQuoteRequest,
+        cycles: u32,
+    ) -> Result<DcaQuote> {
+        self.quote_with(request, Some(cycles)).await
+    }
+    async fn quote_with(
+        &self,
+        request: &DcaQuoteRequest,
+        certified_cycles: Option<u32>,
+    ) -> Result<DcaQuote> {
         let pairs = [
             ("inputMint", Some(request.input_mint.clone())),
             ("outputMint", Some(request.output_mint.clone())),
             ("amount", Some(request.amount.to_string())),
             ("slippageBps", request.slippage_bps.map(|v| v.to_string())),
             ("owner", request.owner.clone()),
+            ("certified", certified_cycles.map(|_| "true".into())),
+            ("cycles", certified_cycles.map(|n| n.to_string())),
         ];
         self.call("quote", Method::GET, "/quote", &pairs, None)
             .await
@@ -540,6 +596,21 @@ impl CarbiumDca {
     /// POST /open: builds the unsigned open transaction.
     pub async fn open(&self, request: &DcaOpenRequest) -> Result<DcaOpenBuild> {
         self.post("open", "/open", request).await
+    }
+    /// POST /open for a DCA with a signer of its own, with a small SOL deposit on it (`cost.signerDeposit`). Read it with
+    /// [`DcaBuild::signer`] and verify it before the owner signs.
+    pub async fn open_certified(&self, request: &DcaOpenRequest) -> Result<DcaOpenBuild> {
+        #[derive(Serialize)]
+        struct Certified<'a> {
+            #[serde(flatten)]
+            request: &'a DcaOpenRequest,
+            certified: bool,
+        }
+        let request = Certified {
+            request,
+            certified: true,
+        };
+        self.post("open", "/open", &request).await
     }
     /// POST /update: builds the unsigned pause, resume or new-floor transaction.
     pub async fn update(&self, request: &DcaUpdateRequest) -> Result<DcaBuild> {

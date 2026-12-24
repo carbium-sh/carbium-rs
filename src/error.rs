@@ -283,19 +283,63 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// A character that does not show: controls but tab and line breaks, soft hyphen, zero-widths, direction marks,
+/// variation selectors, tags. One inside a key splits it for a match, not for a reader.
+fn hidden(c: char) -> bool {
+    matches!(c, '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\x7f'..='\u{9f}' | '\u{ad}' | '\u{34f}' | '\u{61c}'
+        | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The length of the escape `text` starts with, as JSON or debug text writes a character; 0 when it starts with none.
+fn escape_len(text: &str) -> usize {
+    let b = text.as_bytes();
+    let hex = |from: usize, to: usize| {
+        b.get(from..to)
+            .is_some_and(|d| !d.is_empty() && d.iter().all(u8::is_ascii_hexdigit))
+    };
+    match (b.first(), b.get(1)) {
+        (Some(b'\\'), Some(b'0' | b'b' | b'f')) => 2,
+        (Some(b'\\'), Some(b'x')) if hex(2, 4) => 4,
+        (Some(b'\\'), Some(b'u')) if hex(2, 6) => 6,
+        (Some(b'\\'), Some(b'U')) if hex(2, 10) => 10,
+        (Some(b'\\'), Some(b'u')) if b.get(2) == Some(&b'{') => (4..10)
+            .find(|&end| b.get(end) == Some(&b'}') && hex(3, end))
+            .map_or(0, |end| end + 1),
+        _ => 0,
+    }
+}
+
+/// The text without its hidden characters, written raw or as an escape.
+fn without_hidden(mut text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = text.chars().next() {
+        let escape = escape_len(text);
+        if escape == 0 && !hidden(c) {
+            out.push(c);
+        }
+        text = &text[escape.max(c.len_utf8())..];
+    }
+    out
+}
+
 /// Replaces service keys, account keys, webhook secrets and key-bearing URL parts with their prefix and an ellipsis.
+/// Text that holds one loses its hidden characters too.
 pub fn redact(text: &str) -> String {
+    let shown = without_hidden(text);
     let secret = |c: char| c.is_ascii_alphanumeric() || "+/=_-".contains(c);
     let url_value = |c: char| !(c == '&' || c.is_whitespace() || "\"'<>".contains(c));
     let subprotocol = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let text = cut_after(text, &["c_serv_", "c_acct_", "whsec_"], false, secret);
-    let text = cut_after(
-        &text,
+    let cut = cut_after(&shown, &["c_serv_", "c_acct_", "whsec_"], false, secret);
+    let cut = cut_after(
+        &cut,
         &["api-key=", "api_key=", "apikey=", "token="],
         true,
         url_value,
     );
-    cut_after(&text, &["api-key."], false, subprotocol)
+    let cut = cut_after(&cut, &["api-key."], false, subprotocol);
+    if cut == shown { text.into() } else { cut }
 }
 
 /// Each prefix followed by at least one `keep` character becomes the prefix and an ellipsis.

@@ -44,7 +44,7 @@ async fn case_10_the_key_travels_in_x_api_key_only_with_the_client_header_and_ne
     assert_eq!(req.headers.get("x-api-key"), Some(&key()));
     assert_eq!(
         req.headers.get("solana-client").map(String::as_str),
-        Some("rust/carbium@0.2.4")
+        Some("rust/carbium@0.2.5")
     );
     assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/"));
     assert_eq!(req.headers.get("authorization"), None);
@@ -372,6 +372,55 @@ async fn case_20_no_key_or_secret_survives_in_an_error_or_the_client() {
         "x?token=…&b=1 é TOKEN=…"
     );
     assert_eq!(redact("c_serv_…"), "c_serv_…");
+}
+
+#[test]
+fn a_key_split_by_a_character_that_does_not_show_is_cut_whole() {
+    let key = ["c_serv_", "AbCdEfGhTailTailTail"].concat();
+    for hidden in [
+        "\0",
+        "\x7f",
+        "\u{ad}",
+        "\u{180e}",
+        "\u{200b}",
+        "\u{202e}",
+        "\u{2060}",
+        "\u{fe0f}",
+        "\u{feff}",
+        "\u{e0041}",
+        // and as raw JSON, Rust, Go or Python text writes one
+        r"\u200b",
+        r"\u0000",
+        r"\udb40\udc41",
+        r"\u{200b}",
+        r"\0",
+        r"\x00",
+        r"\b",
+        r"\U000e0041",
+    ] {
+        // in the label, right after it, and later: the part after the split went through
+        for at in [3, 9, 15] {
+            let text = format!("bad key {}{hidden}{}, stop", &key[..at], &key[at..]);
+            assert_eq!(
+                redact(&text),
+                "bad key c_serv_…, stop",
+                "{hidden:?} at {at}"
+            );
+        }
+    }
+    assert_eq!(
+        redact(&["?api-\u{200b}key=", "a1b2c3", "\u{200b}d4&x=1"].concat()),
+        "?api-key=…&x=1"
+    );
+    for plain in [
+        "a \u{1f469}\u{200d}\u{1f4bb} here",
+        r"C:\bin\u200b",
+        r"ends in \",
+        r"\u{12",
+        r"\uénd",
+    ] {
+        assert_eq!(redact(plain), plain);
+    }
 }
 
 #[test]

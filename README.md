@@ -365,6 +365,11 @@ Reads: `quote`, `positions`, `history`, `position`, `health`. Builders: `open`, 
 relays bytes the owner's wallet signed, once. Amounts travel as decimal strings. Server-side only: a browser page is
 refused with `forbidden_origin`. Errors are kind `Dca` with the API's `err` string as `code`.
 
+`open_certified` gives the DCA a signer of its own. `build.build.signer()` names it, and the opening puts a small SOL
+deposit on it, `cost["signerDeposit"]`, which pays the network fee of each buy; what is left comes back when the DCA ends.
+`quote_certified` counts the deposit in the quote's `cost`, with `owner` set. Verify the signer before the owner signs,
+with `keeperOf` in the DCA guide's [check.mjs](https://carbium.io/docs/dca/check.mjs).
+
 ## Token API
 
 ```rust,no_run
