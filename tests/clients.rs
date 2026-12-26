@@ -258,7 +258,7 @@ async fn dca_api_maps_ok_false_sends_amounts_as_strings_and_the_key_in_x_api_key
 }
 
 #[tokio::test]
-async fn a_dca_opens_with_a_signer_of_its_own_only_when_the_caller_asks() {
+async fn a_dca_opens_with_a_signer_of_its_own_and_a_quote_carries_the_number_of_buys() {
     let built = json!({
         "ok": true, "txn_base64": "AQ==", "blockhash": "h", "last_valid_block_height": "5", "position": "p", "cost": { "feeLamports": "5000" },
         "summary": {}, "authority": "a", "escrowAccount": "e", "index": 0, "plan": {}
@@ -278,9 +278,11 @@ async fn a_dca_opens_with_a_signer_of_its_own_only_when_the_caller_asks() {
     };
     let debts = json!({ "ok": true, "owner": "o", "next": null, "positions": [position(json!({ "payer": "s", "owed": "2039280" })), position(json!(null))] });
     let s = Planted::start(
-        [&certified, &built, &certified, &quoted, &debts]
-            .map(|a| Reply::json(200, a.clone()).into())
-            .into(),
+        [
+            &certified, &built, &certified, &quoted, &quoted, &quoted, &debts,
+        ]
+        .map(|a| Reply::json(200, a.clone()).into())
+        .into(),
     )
     .await;
     let d = CarbiumDca::new(DcaOptions {
@@ -301,14 +303,14 @@ async fn a_dca_opens_with_a_signer_of_its_own_only_when_the_caller_asks() {
         min_out_e6: None,
         max_price: None,
     };
-    let own = d.open_certified(&request).await.unwrap();
+    let own = d.open(&request).await.unwrap();
     let signer = own.build.signer().unwrap();
     assert_eq!(
         (signer.address.as_str(), signer.certificate.as_str()),
         ("s", "Y2VydA==")
     );
     assert_eq!(own.build.cost["signerDeposit"], "2703025");
-    let plain = d.open(&request).await.unwrap();
+    let plain = d.open_certified(&request).await.unwrap();
     assert_eq!(plain.build.signer(), None);
     let resumed = d
         .update(&DcaUpdateRequest {
@@ -327,8 +329,10 @@ async fn a_dca_opens_with_a_signer_of_its_own_only_when_the_caller_asks() {
         owner: Some("o".into()),
         ..Default::default()
     };
-    let q = d.quote_certified(&quote, 1000).await.unwrap();
+    let q = d.quote_for_cycles(&quote, 1000).await.unwrap();
     assert_eq!(q.cost.unwrap()["requiredLamports"], "9954495");
+    d.quote_certified(&quote, 1000).await.unwrap();
+    d.quote(&quote).await.unwrap();
     let positions = d.positions("o", None).await.unwrap().positions;
     let debt = positions[0].middle_debt().unwrap();
     assert_eq!((debt.payer.as_str(), debt.owed.as_str()), ("s", "2039280"));
@@ -337,11 +341,16 @@ async fn a_dca_opens_with_a_signer_of_its_own_only_when_the_caller_asks() {
     let mut asked = body.clone();
     asked["certified"] = json!(true);
     let seen = s.seen();
-    assert_eq!((seen[0].json(), seen[1].json()), (asked, body));
-    assert_eq!(
-        seen[3].path,
-        "/quote?inputMint=a&outputMint=b&amount=5&owner=o&certified=true&cycles=1000"
-    );
+    assert_eq!((seen[0].json(), seen[1].json()), (body, asked));
+    for (i, more) in ["&cycles=1000", "&certified=true&cycles=1000", ""]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            seen[3 + i].path,
+            format!("/quote?inputMint=a&outputMint=b&amount=5&owner=o{more}")
+        );
+    }
 }
 
 #[tokio::test]

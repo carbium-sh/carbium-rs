@@ -196,7 +196,7 @@ pub struct DcaBuild {
     /// A decimal string, as the API sends every u64.
     pub last_valid_block_height: String,
     pub position: String,
-    /// Lamports as decimal strings; signerDeposit on an open with a signer of its own.
+    /// Lamports as decimal strings; signerDeposit on an open.
     pub cost: Map<String, Value>,
     /// kind, owner, feePayer and instructions, with the build's own fields.
     pub summary: Map<String, Value>,
@@ -215,8 +215,7 @@ pub struct DcaSigner {
 }
 
 impl DcaBuild {
-    /// The DCA's own signer: on an open made with [`CarbiumDca::open_certified`], and on an update that leaves such a
-    /// DCA running. None when the answer names none, or names one in another shape (`extra` holds it as served).
+    /// The DCA's own signer: on an open, and on an update that leaves a DCA with a signer of its own running. None when the answer names none, or names one in another shape (`extra` holds it as served).
     pub fn signer(&self) -> Option<DcaSigner> {
         DcaSigner::deserialize(self.extra.get("signer")?).ok()
     }
@@ -516,23 +515,33 @@ impl CarbiumDca {
         self.call(name, Method::POST, path, &[], Some(body)).await
     }
 
-    /// GET /quote: a price for one buy, the fee rate and the owner's limits.
+    /// GET /quote: a price for one buy, the fee rate and the owner's limits. Its `cost` leaves out the SOL deposit on the
+    /// DCA's own signer, which grows with the number of buys: [`CarbiumDca::quote_for_cycles`] counts it.
     pub async fn quote(&self, request: &DcaQuoteRequest) -> Result<DcaQuote> {
-        self.quote_with(request, None).await
+        self.quote_with(request, None, false).await
     }
-    /// The same for a DCA of `cycles` buys with a signer of its own: with `owner` set, `cost` includes the SOL deposit
-    /// on it. Without an owner, or with SOL as the input, the API answers no `cost`.
+    /// The same for a DCA of `cycles` buys: with `owner` set, `cost` includes the SOL deposit on the DCA's own signer.
+    /// Without an owner, or with SOL as the input, the API answers no `cost`.
+    pub async fn quote_for_cycles(
+        &self,
+        request: &DcaQuoteRequest,
+        cycles: u32,
+    ) -> Result<DcaQuote> {
+        self.quote_with(request, Some(cycles), false).await
+    }
+    /// The same as [`CarbiumDca::quote_for_cycles`]: the API accepts `certified` and it changes nothing.
     pub async fn quote_certified(
         &self,
         request: &DcaQuoteRequest,
         cycles: u32,
     ) -> Result<DcaQuote> {
-        self.quote_with(request, Some(cycles)).await
+        self.quote_with(request, Some(cycles), true).await
     }
     async fn quote_with(
         &self,
         request: &DcaQuoteRequest,
-        certified_cycles: Option<u32>,
+        cycles: Option<u32>,
+        certified: bool,
     ) -> Result<DcaQuote> {
         let pairs = [
             ("inputMint", Some(request.input_mint.clone())),
@@ -540,8 +549,8 @@ impl CarbiumDca {
             ("amount", Some(request.amount.to_string())),
             ("slippageBps", request.slippage_bps.map(|v| v.to_string())),
             ("owner", request.owner.clone()),
-            ("certified", certified_cycles.map(|_| "true".into())),
-            ("cycles", certified_cycles.map(|n| n.to_string())),
+            ("certified", certified.then(|| "true".into())),
+            ("cycles", cycles.map(|n| n.to_string())),
         ];
         self.call("quote", Method::GET, "/quote", &pairs, None)
             .await
@@ -593,12 +602,12 @@ impl CarbiumDca {
     pub async fn health(&self) -> Result<DcaHealth> {
         self.call("health", Method::GET, "/health", &[], None).await
     }
-    /// POST /open: builds the unsigned open transaction.
+    /// POST /open: builds the unsigned open transaction. Every new DCA has a signer of its own, with a small SOL deposit
+    /// on it (`cost.signerDeposit`). Read it with [`DcaBuild::signer`] and verify it before the owner signs.
     pub async fn open(&self, request: &DcaOpenRequest) -> Result<DcaOpenBuild> {
         self.post("open", "/open", request).await
     }
-    /// POST /open for a DCA with a signer of its own, with a small SOL deposit on it (`cost.signerDeposit`). Read it with
-    /// [`DcaBuild::signer`] and verify it before the owner signs.
+    /// The same as [`CarbiumDca::open`]: the API accepts `certified` and it changes nothing.
     pub async fn open_certified(&self, request: &DcaOpenRequest) -> Result<DcaOpenBuild> {
         #[derive(Serialize)]
         struct Certified<'a> {
