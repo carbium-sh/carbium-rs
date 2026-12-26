@@ -333,7 +333,7 @@ Groups: `keys()` (list, create, rotate, revoke, delete, rename, set_scope, set_c
 `webhooks()` (list, get, deliveries, create, update, delete, rotate_secret, test), `usage()` (daily, per_key, load,
 hourly, latency, quote, quote_detail), `account()` (get, balance, invoices, payments, modules, crypto_intent),
 `modules().enable_free`, `self_record` and `activity`. `quote_detail` says why calls failed (`failed_by`), and with
-`group: Some("key")` it answers one line per day, service key and kind of call; `key_id` is `None` for a key rotated or
+`group: Some("key".into())` it answers one line per day, service key and kind of call; `key_id` is `None` for a key rotated or
 deleted since. A raw key or webhook secret in an answer is a `carbium::Secret`: its Debug shows only the
 prefix, and `expose()` gives the value. Payments, plan changes and making account keys stay on the dashboard.
 

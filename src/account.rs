@@ -408,7 +408,7 @@ pub struct QuoteUsageDetail {
     pub lines: Vec<QuoteUsageDetailLine>,
 }
 
-/// One kind of quote, swap, prices or health call; with `group: Some("key")` of one day and one service key.
+/// One kind of quote, swap, prices or health call; with `group: Some("key".into())` of one day and one service key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QuoteUsageDetailLine {
@@ -503,7 +503,7 @@ pub struct KeyLimits {
     pub max_inflight: u32,
 }
 
-/// A time range and key filter for the usage reads; daily and quote_detail take `group: Some("key")` too.
+/// A time range and key filter for the usage reads; daily and quote_detail take `group: Some("key".into())` too.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UsageQuery {
     pub from: Option<String>,
@@ -969,7 +969,7 @@ impl Usage<'_> {
             )
             .await
     }
-    /// The same with why calls failed (`failed_by`); `group: Some("key")` answers one line per day, service key and kind of
+    /// The same with why calls failed (`failed_by`); `group: Some("key".into())` answers one line per day, service key and kind of
     /// call.
     pub async fn quote_detail(&self, q: &UsageQuery) -> Result<QuoteUsageDetail> {
         self.0
