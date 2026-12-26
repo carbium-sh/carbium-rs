@@ -123,9 +123,13 @@ let capped = client.quote(&ask).await?;
 # }
 ```
 
-The fee is taken in the token `integrator_fee.mint` names. A token fee goes to that wallet's associated token account,
-which must already exist; a fee that cannot be paid is skipped and the swap still lands. A quote with no route under
-`max_accounts` answers `-32055` (`ErrorKind::Route`): change the ask, a retry gives the same answer.
+The fee is taken in the token `integrator_fee.mint` names. A SOL fee goes to that wallet itself, a token fee to its
+associated token account; when that is missing, the swap opens it and the trader pays its rent, once. A fee that cannot
+be paid is skipped and the swap still lands: a small SOL fee to a wallet that holds no SOL is lost, so keep 0.001 SOL on
+it.
+
+A quote with no route under `max_accounts` answers `-32055` (`ErrorKind::Route`): change the ask, a retry gives the same
+answer.
 
 Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee list is quoted with no router fee
 (`fee_skipped` is `Some(FeeSkipped::Waived)` and `platform_fee` is `None`) unless you ask an integrator fee.
