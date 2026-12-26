@@ -3,6 +3,7 @@
 //! 503, or a 429 with its Retry-After in retry_after_ms, comes back retryable (back off, then retry); a 429 with no retry
 //! hint, such as the sign-up registration cap, does not.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -372,7 +373,7 @@ pub struct CreditsIntentRequest {
 pub struct QuoteUsage {
     pub hours_span: Number,
     pub hours_known: Number,
-    /// The hours whose usage could not be read.
+    /// The hours not counted yet, the current one among them.
     pub unknown: Vec<QuoteUsageGap>,
     pub lines: Vec<QuoteUsageLine>,
 }
@@ -391,6 +392,49 @@ pub struct QuoteUsageLine {
     pub failed: Number,
     pub refused: Option<Number>,
     pub credits_charged: Number,
+    pub p50_ms: Option<Number>,
+    pub p99_ms: Option<Number>,
+}
+
+/// The answer of [`Usage::quote_detail`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuoteUsageDetail {
+    pub hours_span: Number,
+    pub hours_known: Number,
+    /// The hours not counted yet, the current one among them.
+    pub unknown: Vec<QuoteUsageGap>,
+    /// In the service's order. Two lines can be alike: each key rotated or deleted since keeps its own.
+    pub lines: Vec<QuoteUsageDetailLine>,
+}
+
+/// One kind of quote, swap, prices or health call; with `group: Some("key".into())` of one day and one service key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuoteUsageDetailLine {
+    /// The UTC day, YYYY-MM-DD; None without the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_day: Option<String>,
+    /// The service key; None without the group, and for a key rotated or deleted since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<u64>,
+    pub method: String,
+    pub upstream: String,
+    pub calls: Number,
+    /// Answered but not ok.
+    pub failed: Number,
+    /// Stopped at the door; None on a line where none is counted.
+    pub refused: Option<Number>,
+    /// Failed calls by reason, for example `lamports_short`; `temporary` is any 5xx answer. Calls from before 26 December
+    /// 2026 name none, so it can sum to less than `failed`.
+    #[serde(default)]
+    pub failed_by: BTreeMap<String, Number>,
+    /// Refused calls by reason, for example `rate`.
+    #[serde(default)]
+    pub refused_by: BTreeMap<String, Number>,
+    pub credits_charged: Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resp_bytes: Option<Number>,
     pub p50_ms: Option<Number>,
     pub p99_ms: Option<Number>,
 }
@@ -459,7 +503,7 @@ pub struct KeyLimits {
     pub max_inflight: u32,
 }
 
-/// A time range and key filter for the usage reads; daily takes `group: Some("key")` too.
+/// A time range and key filter for the usage reads; daily and quote_detail take `group: Some("key".into())` too.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UsageQuery {
     pub from: Option<String>,
@@ -913,12 +957,26 @@ impl Usage<'_> {
             .await
     }
     /// GET /v1/usage/quote: quote, swap and prices calls, one line per method and upstream; from and to as YYYY-MM-DD.
+    /// `group` is not sent: [`Usage::quote_detail`] takes it.
     pub async fn quote(&self, q: &UsageQuery) -> Result<QuoteUsage> {
         self.0
             .call(
                 "usage.quote",
                 Method::GET,
                 &self.0.path("/v1/usage/quote", &Self::pairs(q)[..3])?,
+                None,
+                None,
+            )
+            .await
+    }
+    /// The same with why calls failed (`failed_by`); `group: Some("key".into())` answers one line per day, service key and kind of
+    /// call.
+    pub async fn quote_detail(&self, q: &UsageQuery) -> Result<QuoteUsageDetail> {
+        self.0
+            .call(
+                "usage.quoteDetail",
+                Method::GET,
+                &self.0.path("/v1/usage/quote", &Self::pairs(q))?,
                 None,
                 None,
             )
