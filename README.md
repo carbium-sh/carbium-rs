@@ -370,9 +370,9 @@ refused with `forbidden_origin`. Errors are kind `Dca` with the API's `err` stri
 
 Every new DCA has a signer of its own. `build.build.signer()` names it, and the opening puts a small SOL deposit on it,
 `cost["signerDeposit"]`, which pays the network fee of each buy; what is left comes back when the DCA ends.
-`quote_certified` counts the deposit in the quote's `cost`, with `owner` set; `quote` leaves it out. Verify the signer
+`quote_for_cycles` counts the deposit in the quote's `cost`, with `owner` set; `quote` leaves it out. Verify the signer
 before the owner signs, with `keeperOf` in the DCA guide's [check.mjs](https://carbium.io/docs/dca/check.mjs).
-`open_certified` does the same as `open`.
+`open_certified` and `quote_certified` still work and do the same as `open` and `quote_for_cycles`.
 
 ## Token API
 
