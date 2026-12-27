@@ -475,6 +475,16 @@ fn a_quotes_endpoint_is_checked_as_the_clients_own() {
         let e = client.with_carbon_quotes_at(bad).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Request, "{bad}");
     }
+    for more in ["/a/path", "/?x=1", "?x=1", "#part"] {
+        let bad = format!("https://quotes.test:2053{more}");
+        let e = client.with_carbon_quotes_at(&bad).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Request, "{bad}");
+        let want = "the endpoint must be https://host:port, or http://host:port for a local server";
+        assert_eq!(e.message(), want, "{bad}");
+    }
+    for good in ["https://quotes.test:2053", "https://quotes.test:2053/"] {
+        client.with_carbon_quotes_at(good).unwrap();
+    }
 }
 
 #[tokio::test]

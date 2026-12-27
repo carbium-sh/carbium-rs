@@ -341,6 +341,8 @@ fn refusal(id: &Value, status: &Status) -> Option<(u16, HeaderMap, String)> {
 pub(crate) struct Quotes {
     endpoint: Endpoint,
     tls: bool,
+    /// How long a step of the connection may stay without an answer: its connect, its TLS handshake, a ping.
+    wait: Duration,
     /// Made at the first call, with the runtime that drives it.
     channel: Mutex<Option<(Id, Channel)>>,
 }
@@ -355,16 +357,25 @@ impl Quotes {
     /// is dropped, so one that died silently does not hold a call to its timeout.
     fn pinging(endpoint: &str, after: Duration, wait: Duration) -> Result<Arc<Self>> {
         let checked = check_endpoint(endpoint, ["https", "http"])?;
+        // gRPC would leave them out without a word
+        if checked.path() != "/" || checked.query().is_some() || checked.fragment().is_some() {
+            return Err(Error::new(
+                ErrorKind::Request,
+                "the endpoint must be https://host:port, or http://host:port for a local server",
+            ));
+        }
         let endpoint = Endpoint::from_shared(checked.to_string())
             .map_err(|e| {
                 Error::new(ErrorKind::Request, "the endpoint is not a gRPC address").with_cause(&e)
             })?
+            .connect_timeout(wait)
             .http2_keep_alive_interval(after)
             .keep_alive_timeout(wait)
             .keep_alive_while_idle(false);
         Ok(Arc::new(Self {
             endpoint,
             tls: checked.scheme() == "https",
+            wait,
             channel: Mutex::new(None),
         }))
     }
@@ -379,7 +390,8 @@ impl Quotes {
         }
         let mut endpoint = self.endpoint.clone();
         if self.tls {
-            endpoint = endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?;
+            let tls = ClientTlsConfig::new().with_native_roots();
+            endpoint = endpoint.tls_config(tls.timeout(self.wait))?; // connect_timeout covers TCP alone
         }
         let channel = endpoint.connect_lazy();
         *held = Some((runtime, channel.clone()));
@@ -566,6 +578,49 @@ mod tests {
         assert_eq!(relay.connections.load(Ordering::SeqCst), 1);
         assert!(call().await.is_ok());
         assert_eq!(relay.connections.load(Ordering::SeqCst), 2);
+    }
+
+    /// Two calls to a server that never lets a connection be made: each fails long before its timeout.
+    async fn neither_call_waits_for_its_timeout(url: &str) {
+        let quotes = Quotes::pinging(url, AFTER, WAIT).unwrap();
+        for _ in 0..2 {
+            let started = Instant::now();
+            let answer = quotes.attempt(HEALTH, HeaderMap::new(), TIMEOUT).await;
+            assert!(answer.unwrap().is_err());
+            assert!(started.elapsed() < TIMEOUT / 2, "{:?}", started.elapsed());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tls_handshake_without_an_answer_is_given_up_and_the_next_call_opens_a_new_connection()
+     {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        tokio::spawn(async move {
+            let mut held = vec![];
+            while let Ok((sock, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                held.push(sock);
+            }
+        });
+        neither_call_waits_for_its_timeout(&url).await;
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_connect_without_an_answer_is_given_up() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = socket.listen(0).unwrap();
+        let address = listener.local_addr().unwrap();
+        // nobody accepts: once the queue is full, a connect gets no answer
+        let mut held = vec![];
+        while let Ok(sock) = tokio::time::timeout(AFTER, TcpStream::connect(address)).await {
+            held.push(sock.unwrap());
+        }
+        neither_call_waits_for_its_timeout(&format!("http://{address}")).await;
     }
 
     #[tokio::test]
