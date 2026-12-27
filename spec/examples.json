@@ -1,4 +1,20 @@
 {
+ "accountNotification": {
+  "context": {
+   "slot": 486599477
+  },
+  "value": {
+   "lamports": 1169280,
+   "data": [
+    "NesAHQAAAABGeTBrAAAAAGYEAAAAAAAAZwQAAAAAAACVBjFrAAAAAA==",
+    "base64"
+   ],
+   "owner": "Sysvar1111111111111111111111111111111111111",
+   "executable": false,
+   "rentEpoch": 18446744073709551615,
+   "space": 40
+  }
+ },
  "accountSubscribe": [
   "SysvarC1ock11111111111111111111111111111111",
   {
@@ -6,6 +22,35 @@
    "commitment": "finalized"
   }
  ],
+ "blockNotification": {
+  "context": {
+   "slot": 486599482
+  },
+  "value": {
+   "slot": 486599482,
+   "err": null,
+   "block": {
+    "previousBlockhash": "Ef2gxZKiN3su6buPRq5e8adyM55Zo5n366MMGyxCyUwv",
+    "blockhash": "DWqvW6B429qWdugdapHyjPUTwCAjp3m3SfUyECE5wBrm",
+    "parentSlot": 486599481,
+    "signatures": [
+     "2PUkpU9Poduux9pzZWGPZAypSo7GCDFZELREQ6e9H78g8WM4XmCUbxNEmGrY41ZUoNcRR7aC1yXSxDrrryjCp9Eu",
+     "2QvCojxdxHPyaZ3x2TuNzxb82ZGs2hHNkSJDUSHboVoWdLH6YxdEuREsMCHfGhTBb2V8L6KrmK5o3cv9KsTBjTR4"
+    ],
+    "rewards": [
+     {
+      "pubkey": "FH9xcL7Fqkreq1wSkn2Vf7AfnMEyo2KK7QX32LTFndt6",
+      "lamports": 8624077,
+      "postBalance": 50053945317,
+      "rewardType": "Fee",
+      "commission": null
+     }
+    ],
+    "blockTime": 1798375062,
+    "blockHeight": 464598800
+   }
+  }
+ },
  "blockSubscribe": [
   "all",
   {
@@ -281,10 +326,52 @@
    "commitment": "finalized"
   }
  ],
+ "logsNotification": {
+  "context": {
+   "slot": 486599479
+  },
+  "value": {
+   "signature": "KYxbvAvaSSqwi2UVd3ECxVE3yFXj2vbVdwvdusygr4nsCZW4RnxWrBUnpdfpBMZUm5vX2EC7ij1kmQL2gsKhk1X",
+   "err": {
+    "InstructionError": [
+     2,
+     {
+      "Custom": 100
+     }
+    ]
+   },
+   "logs": [
+    "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+    "Program ComputeBudget111111111111111111111111111111 success",
+    "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+    "Program ComputeBudget111111111111111111111111111111 success",
+    "Program 2rRZuxmWpzGY5XxnrgfqnhubtBWCQqpEbf9B4e5Lwh8X invoke [1]",
+    "Program 2rRZuxmWpzGY5XxnrgfqnhubtBWCQqpEbf9B4e5Lwh8X consumed 395 of 141130 compute units",
+    "Program 2rRZuxmWpzGY5XxnrgfqnhubtBWCQqpEbf9B4e5Lwh8X failed: custom program error: 0x64"
+   ]
+  }
+ },
  "logsSubscribe": [
   "all"
  ],
  "minimumLedgerSlot": [],
+ "priceNotification": {
+  "snapshot": true,
+  "solUsd": 60.367968,
+  "builtUnix": 1798375042,
+  "priced": 9860,
+  "stale": 49,
+  "noroute": 354,
+  "total": 9909,
+  "rows": [
+   [
+    "So11111111111111111111111111111111111111112",
+    60.35,
+    307831093,
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+   ]
+  ]
+ },
  "prices": [
   {
    "mints": [
@@ -301,6 +388,25 @@
    ]
   }
  ],
+ "programNotification": {
+  "context": {
+   "slot": 486601814
+  },
+  "value": {
+   "pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "account": {
+    "lamports": 564857690633,
+    "data": [
+     "AQAAAJj+huiNm+Lqi8HMpIeLKYjCQPUrhCS/tA7Rot3LXhmb4Dpfrp50GwAGAQEAAABicKqKWcWUBbRShshncubNEm6bil06OFNtN/e0FOi2Zw==",
+     "base64"
+    ],
+    "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "executable": false,
+    "rentEpoch": 18446744073709551615,
+    "space": 82
+   }
+  }
+ },
  "programSubscribe": [
   "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   {
@@ -322,6 +428,7 @@
    "slippage_bps": 50
   }
  ],
+ "rootNotification": 486599475,
  "rootSubscribe": [],
  "searchAssets": {
   "limit": 50,
@@ -340,8 +447,16 @@
    "skipPreflight": true
   }
  ],
+ "signatureNotification": {
+  "context": {
+   "slot": 486599479
+  },
+  "value": {
+   "err": null
+  }
+ },
  "signatureSubscribe": [
-  "<signature>",
+  "KYxbvAvaSSqwi2UVd3ECxVE3yFXj2vbVdwvdusygr4nsCZW4RnxWrBUnpdfpBMZUm5vX2EC7ij1kmQL2gsKhk1X",
   {
    "commitment": "finalized"
   }
@@ -355,7 +470,17 @@
    "commitment": "processed"
   }
  ],
+ "slotNotification": {
+  "slot": 486599476,
+  "parent": 486599475,
+  "root": 486599474
+ },
  "slotSubscribe": [],
+ "slotsUpdatesNotification": {
+  "type": "firstShredReceived",
+  "slot": 486599478,
+  "timestamp": 1798375061781
+ },
  "slotsUpdatesSubscribe": [],
  "swap": [
   {
