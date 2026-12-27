@@ -400,7 +400,8 @@ first call, with the client's key and timeout. Every other method goes over HTTP
 gRPC contract does not cover (an older param name, a null, an empty list), so the service answers it in its own words.
 An answer field newer than this version's contract is not in `extra` over gRPC. A client with an `endpoint` of its own
 keeps all its calls there, unless `with_carbon_quotes_at` names its gRPC endpoint. The connection uses rustls with the
-platform's certificate roots under `native-tls` too, and no HTTP proxy.
+platform's certificate roots under `native-tls` too, and no HTTP proxy. One that hears nothing for 30 s during a call is
+pinged, and dropped when 10 s bring no answer: the retry then gets a new one.
 
 ## Webhooks
 

@@ -11,7 +11,6 @@ use prost::Message;
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 use tokio::runtime::{Handle, Id};
-use tonic::codegen::Service;
 use tonic::metadata::MetadataMap;
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tonic::{Code, Extensions, Request, Response, Status};
@@ -27,6 +26,9 @@ pub(crate) const DEFAULT_QUOTES_ENDPOINT: &str = "https://services.carbium.sh:20
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 /// The longest wait the grpc-timeout header can say in seconds.
 const MAX_TIMEOUT: Duration = Duration::from_secs(99_999_999);
+/// How long a running call hears nothing before a ping goes out, and how long the ping may take.
+const PING_AFTER: Duration = Duration::from_secs(30);
+const PING_WAIT: Duration = Duration::from_secs(10);
 
 /// A call that fits the contract, as its message.
 #[derive(Debug, Clone, PartialEq)]
@@ -346,35 +348,41 @@ pub(crate) struct Quotes {
 impl Quotes {
     /// Checks the endpoint and dials nothing: a channel needs a running runtime, and the caller may have none yet.
     pub(crate) fn new(endpoint: &str) -> Result<Arc<Self>> {
+        Self::pinging(endpoint, PING_AFTER, PING_WAIT)
+    }
+
+    /// While a call runs and nothing arrives for `after`, a ping goes out; without an answer in `wait` the connection
+    /// is dropped, so one that died silently does not hold a call to its timeout.
+    fn pinging(endpoint: &str, after: Duration, wait: Duration) -> Result<Arc<Self>> {
         let checked = check_endpoint(endpoint, ["https", "http"])?;
-        Ok(Arc::new(Self {
-            endpoint: Endpoint::from_shared(checked.to_string()).map_err(|e| {
+        let endpoint = Endpoint::from_shared(checked.to_string())
+            .map_err(|e| {
                 Error::new(ErrorKind::Request, "the endpoint is not a gRPC address").with_cause(&e)
-            })?,
+            })?
+            .http2_keep_alive_interval(after)
+            .keep_alive_timeout(wait)
+            .keep_alive_while_idle(false);
+        Ok(Arc::new(Self {
+            endpoint,
             tls: checked.scheme() == "https",
             channel: Mutex::new(None),
         }))
     }
 
-    /// The open channel, or a new one when there is none, its runtime is another one or it has closed: a channel ends
-    /// with the runtime it was made on.
-    async fn channel(&self) -> std::result::Result<Channel, tonic::transport::Error> {
+    /// The channel, made at the first call and again on another runtime: it ends with the runtime it was made on. A
+    /// lost connection it makes again itself.
+    fn channel(&self) -> std::result::Result<Channel, tonic::transport::Error> {
         let runtime = Handle::current().id();
-        let held = || self.channel.lock().unwrap_or_else(PoisonError::into_inner);
-        let open = held().clone().filter(|(made_on, _)| *made_on == runtime);
-        if let Some((_, mut channel)) = open
-            && std::future::poll_fn(|cx| channel.poll_ready(cx))
-                .await
-                .is_ok()
-        {
-            return Ok(channel);
+        let mut held = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, channel)) = held.as_ref().filter(|(made_on, _)| *made_on == runtime) {
+            return Ok(channel.clone());
         }
         let mut endpoint = self.endpoint.clone();
         if self.tls {
             endpoint = endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?;
         }
         let channel = endpoint.connect_lazy();
-        *held() = Some((runtime, channel.clone()));
+        *held = Some((runtime, channel.clone()));
         Ok(channel)
     }
 
@@ -412,10 +420,7 @@ impl Quotes {
         headers: HeaderMap,
         timeout: Duration,
     ) -> std::result::Result<(HeaderMap, Value), Status> {
-        let channel = self
-            .channel()
-            .await
-            .map_err(|e| Status::from_error(e.into()))?;
+        let channel = self.channel().map_err(|e| Status::from_error(e.into()))?;
         let mut client = pb::carbon_quotes_client::CarbonQuotesClient::new(channel)
             .max_decoding_message_size(MAX_ANSWER_BYTES);
         Ok(match ask {
@@ -452,4 +457,131 @@ fn request<T>(message: T, headers: HeaderMap, timeout: Duration) -> Request<T> {
     );
     request.set_timeout(timeout.min(MAX_TIMEOUT));
     request
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tonic::codegen::http;
+
+    use super::*;
+
+    const HEALTH: &str = r#"{"jsonrpc":"2.0","id":1,"method":"health"}"#;
+    const AFTER: Duration = Duration::from_millis(200);
+    const WAIT: Duration = Duration::from_millis(800);
+    const TIMEOUT: Duration = Duration::from_secs(20);
+
+    /// A server that answers every call with an empty message after `delay`.
+    async fn server(delay: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut connection = h2::server::handshake(sock).await.unwrap();
+                    while let Some(Ok((_, mut respond))) = connection.accept().await {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(delay).await;
+                            let head = http::Response::builder()
+                                .header("content-type", "application/grpc")
+                                .body(())
+                                .unwrap();
+                            let mut body = respond.send_response(head, false).unwrap();
+                            body.send_data(vec![0; 5].into(), false).unwrap();
+                            let mut trailers = HeaderMap::new();
+                            trailers.insert("grpc-status", 0.into());
+                            body.send_trailers(trailers).unwrap();
+                        });
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    #[derive(Default)]
+    struct Relay {
+        connections: AtomicUsize,
+        /// The bytes the client sent.
+        sent: AtomicUsize,
+        /// The first connection passes nothing on from now on and stays open.
+        silent: AtomicBool,
+    }
+
+    /// A relay to `server`.
+    async fn relay(server: String) -> (String, Arc<Relay>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let relay = Arc::new(Relay::default());
+        let state = relay.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let first = state.connections.fetch_add(1, Ordering::SeqCst) == 0;
+                let server = TcpStream::connect(&server).await.unwrap();
+                let ((from_client, to_client), (from_server, to_server)) =
+                    (client.into_split(), server.into_split());
+                for (mut from, mut to, counted) in [
+                    (from_client, to_server, true),
+                    (from_server, to_client, false),
+                ] {
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        let mut chunk = [0; 4096];
+                        while let Ok(n @ 1..) = from.read(&mut chunk).await {
+                            if counted {
+                                state.sent.fetch_add(n, Ordering::SeqCst);
+                            }
+                            if first && state.silent.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            if to.write_all(&chunk[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        (url, relay)
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_dies_silently_ends_its_call_and_the_next_one_gets_a_new_connection()
+    {
+        let (url, relay) = relay(server(Duration::ZERO).await).await;
+        let quotes = Quotes::pinging(&url, AFTER, WAIT).unwrap();
+        let call = || async {
+            let answer = quotes.attempt(HEALTH, HeaderMap::new(), TIMEOUT).await;
+            answer.expect("health fits the contract")
+        };
+        assert!(call().await.is_ok());
+        relay.silent.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let e = call().await.expect_err("nothing passes");
+        assert!(!e.timed_out, "{}", e.cause);
+        assert!(started.elapsed() < TIMEOUT / 2, "{:?}", started.elapsed());
+        assert_eq!(relay.connections.load(Ordering::SeqCst), 1);
+        assert!(call().await.is_ok());
+        assert_eq!(relay.connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_is_waited_for_and_an_idle_connection_sends_nothing() {
+        let slow = (AFTER + WAIT) * 2;
+        let (url, relay) = relay(server(slow).await).await;
+        let quotes = Quotes::pinging(&url, AFTER, WAIT).unwrap();
+        let answer = quotes.attempt(HEALTH, HeaderMap::new(), TIMEOUT).await;
+        assert!(answer.unwrap().is_ok(), "the server answers the pings");
+        tokio::time::sleep(AFTER * 2).await;
+        let sent = relay.sent.load(Ordering::SeqCst);
+        tokio::time::sleep(AFTER * 5).await;
+        assert_eq!(
+            relay.sent.load(Ordering::SeqCst),
+            sent,
+            "no ping without a call"
+        );
+    }
 }
