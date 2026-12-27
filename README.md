@@ -229,9 +229,10 @@ network drops, reconnects once after 1008 `credits_exhausted`, retries a 429 han
 with `SocketEvent::Fatal` on a key refusal, except a first handshake refused because the plan term ended: the account
 moves to Free within about a minute, so it waits a minute and tries once more. Nothing is replayed by the server after
 a disconnect: `SocketEvent::Reseed` comes after every reconnect, with `gap: true` after `stream_gap_reseed_required`.
-`signature_subscribe` fires once;
-after a reconnect, check `get_signature_statuses`. Dropping a `Subscription` ends it, and ending the last one closes
-the socket. `unsubscribe` returns before its frame is necessarily written, so a program that exits at once may not
+`signature_subscribe` fires once; after a reconnect, check `get_signature_statuses`. Dropping a `Subscription` ends
+it, and ending the last one closes the connection; when the last one ended by itself (a signature's one message, a
+refusal), the connection closes half a second later. The next subscribe opens it again.
+`unsubscribe` returns before its frame is necessarily written, so a program that exits at once may not
 have told the server; closing the socket ends its subscriptions either way.
 The key travels in the `x-api-key` handshake header by default (`Carrier::Header`); `Carrier::Subprotocol` sends it in
 `Sec-WebSocket-Protocol` instead, the browsers' form. It never goes in the URL.

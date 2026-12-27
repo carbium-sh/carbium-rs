@@ -43,6 +43,8 @@ const RETRY_REASONS: [&str; 5] = [
 ];
 const BIND_BATCH: usize = 32;
 const PING_WATCHDOG: Duration = Duration::from_secs(75);
+/// How long a socket whose last subscription ended by itself stays open for the next one.
+const LINGER: Duration = Duration::from_millis(500);
 /// The handshake refusal of a key whose paid term ended, before the account moved to Free (the guide's handshake
 /// refusals): the account moves to Free within about a minute and the key works then, so wait that long and try once more.
 const TERM_ENDED: &str = "api key suspended: the plan term ended; renew on the dashboard";
@@ -150,7 +152,9 @@ fn socket_error(message: &str) -> Error {
     Error::new(ErrorKind::Socket, message)
 }
 
-/// The subscription client. Cheap handles: dropping it keeps the connection while a [`Subscription`] lives.
+/// The subscription client. Cheap handles: dropping it keeps the connection while a [`Subscription`] lives. With no
+/// subscription left the socket closes its connection, at once when you ended the last one, half a second later when it
+/// ended by itself (a signature's one message, a refusal); the next subscribe opens it again.
 pub struct CarbiumSocket {
     url: String,
     cmd: mpsc::UnboundedSender<Command>,
@@ -451,6 +455,7 @@ enum Pending {
 enum Timer {
     Reconnect,
     Bind { local: u64, attempt: u32 },
+    Linger,
 }
 
 enum Wake {
@@ -635,11 +640,29 @@ impl Task {
                     let _ = ack.send(Err(socket_error("unsubscribed before the acknowledgement")
                         .with_method(&h.method)));
                 }
-                if self.handles.is_empty() && self.state == SocketState::Open {
-                    self.send_close(1000, "no subscriptions").await;
-                }
+                self.close_if_empty().await;
             }
             Command::Close => {}
+        }
+    }
+
+    /// With no subscription left: closes the connection and lets go of it in one step, so a subscribe from here on
+    /// opens a new one.
+    async fn close_if_empty(&mut self) {
+        if self.handles.is_empty() && self.state == SocketState::Open {
+            self.send_close(1000, "no subscriptions").await;
+            self.on_close(CloseInfo {
+                code: 1000,
+                reason: "no subscriptions".into(),
+            });
+        }
+    }
+
+    /// The last subscription ended by itself: closes the connection unless a new one comes within LINGER.
+    fn linger(&mut self) {
+        if self.handles.is_empty() {
+            self.timers.retain(|(_, t)| !matches!(t, Timer::Linger));
+            self.timers.push((Instant::now() + LINGER, Timer::Linger));
         }
     }
 
@@ -669,6 +692,7 @@ impl Task {
                 self.ever_opened = true;
                 self.watchdog = Instant::now() + PING_WATCHDOG;
                 self.set_state(SocketState::Open, None);
+                self.linger(); // the last one may have left while this connection opened
                 self.bind_queue = self.handles.keys().map(|l| (*l, 1)).collect();
                 self.pump_binds().await;
                 self.check_reseed();
@@ -847,6 +871,7 @@ impl Task {
             if method == "signatureNotification" {
                 self.by_server.remove(&sub);
                 self.handles.remove(&local);
+                self.linger();
             }
         }
     }
@@ -875,6 +900,7 @@ impl Task {
             } else if err.code() == Some(&Code::Number(-32002)) {
                 self.die(err);
             } else if let Some(mut h) = self.handles.remove(&local) {
+                self.linger();
                 match h.ack.take() {
                     Some(ack) => drop(ack.send(Err(err))),
                     None => drop(self.events.send(SocketEvent::Error(err))),
@@ -910,7 +936,16 @@ impl Task {
         self.timers = later;
         for (_, timer) in due {
             match timer {
+                Timer::Reconnect if self.handles.is_empty() => {
+                    self.set_state(SocketState::Idle, None);
+                }
                 Timer::Reconnect => self.connect(),
+                Timer::Linger => {
+                    if self.handles.is_empty() && self.state == SocketState::Open {
+                        self.ever_opened = false; // nobody was subscribed for a while, so the next open is no reconnect to re-read state after
+                    }
+                    self.close_if_empty().await;
+                }
                 Timer::Bind { local, attempt } => self.bind_queue.push_front((local, attempt)),
             }
         }
