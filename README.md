@@ -183,8 +183,8 @@ for: the error comes back at once with it in `retry_after_ms()`; at most 4 attem
 otherwise; a 500, 502, 503 or 504 on a read is retried (a 504 once), except a 502 `response too large`, a 504 `upstream_slow` and the 503s that say
 no quote service stands behind the endpoint (`quote upstream not configured`, `swap upstream not configured`, `quote
 plane upstream not configured`). `sendTransaction`, 401, 402 (credits exhausted), 403, bad params
-(apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried), unknown methods and
-every answer marked `retryable: false` are never retried. In a batch, only the calls refused with
+(apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried unless it names a
+token filter: then check the address, the commitment and the pagination token), unknown methods and every answer marked `retryable: false` are never retried. In a batch, only the calls refused with
 `HISTORY_INDEX_UNAVAILABLE` or `das upstream timed out` are sent again, within the same attempt count, and none when the
 batch holds a `sendTransaction`. `ClientOptions { retry: None, .. }` turns retries off, and
 `RetryOptions { max_attempts, .. }` lowers the attempt count. Keys never appear in error messages, data, Debug output or
