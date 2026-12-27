@@ -12,6 +12,7 @@ mod http;
 mod retry;
 #[cfg(feature = "stream")]
 pub mod stream;
+mod swap;
 pub mod tokens;
 mod transport;
 #[cfg(feature = "webhooks")]

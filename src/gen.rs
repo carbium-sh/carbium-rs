@@ -1687,6 +1687,32 @@ pub struct Swap {
         skip_serializing_if = "Option::is_none"
     )]
     pub gasless_reimburse_lamports: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repaid: Option<bool>,
+    #[serde(
+        rename = "networkFeeLamports",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub network_fee_lamports: Option<String>,
+    #[serde(
+        rename = "lendLamports",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lend_lamports: Option<String>,
+    #[serde(
+        rename = "payerMaxLamports",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payer_max_lamports: Option<String>,
+    #[serde(
+        rename = "payerAccounts",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payer_accounts: Option<Vec<SwapPayerAccount>>,
     /// Fields the service sends beyond the ones typed here.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1714,6 +1740,15 @@ pub struct SwapParams {
     pub compute_unit_price_micro_lamports: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fee_payer: Option<Base58>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[non_exhaustive]
+pub struct SwapPayerAccount {
+    pub address: Base58,
+    pub owner: Base58,
+    pub mint: Base58,
+    pub lamports: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
