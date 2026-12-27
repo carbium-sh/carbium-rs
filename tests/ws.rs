@@ -40,7 +40,20 @@ struct FakeOptions {
     /// Handshakes, numbered from 1, refused with 503.
     refuse_numbers: Vec<usize>,
     /// A (method, result) notification written with each subscribe's acknowledgement, in one network write.
+    /// of its own kind (signatureNotification to a signatureSubscribe).
     with_ack: Option<(&'static str, Value)>,
+    open_delay_ms: u64,
+    /// More connections than this at a time are answered 429.
+    cap: Option<usize>,
+}
+
+/// Counts a connection while it is open.
+struct Live(Arc<AtomicUsize>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Each handshake's path and headers.
@@ -51,6 +64,8 @@ struct Fake {
     received: Arc<Mutex<Vec<Value>>>,
     handshakes: Handshakes,
     connections: Arc<AtomicUsize>,
+    /// Connections open now.
+    live: Arc<AtomicUsize>,
     ctl: broadcast::Sender<Ctl>,
 }
 
@@ -64,6 +79,7 @@ impl Fake {
             received: Arc::default(),
             handshakes: Arc::default(),
             connections: Arc::default(),
+            live: Arc::default(),
             ctl: ctl.clone(),
         };
         let (received, handshakes, connections) = (
@@ -71,6 +87,7 @@ impl Fake {
             fake.handshakes.clone(),
             fake.connections.clone(),
         );
+        let open_now = fake.live.clone();
         let next_id = Arc::new(AtomicU64::new(100));
         let binds_refused = Arc::new(AtomicUsize::new(0));
         tokio::spawn(async move {
@@ -87,7 +104,12 @@ impl Fake {
                     opts.clone(),
                 );
                 let mut ctl_rx = ctl.subscribe();
+                let live = open_now.clone();
                 tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(opts.open_delay_ms)).await;
+                    let full = opts
+                        .cap
+                        .is_some_and(|cap| live.load(Ordering::SeqCst) >= cap);
                     let shakes = handshakes.clone();
                     #[allow(clippy::result_large_err)]
                     // the shape of tungstenite's handshake Callback
@@ -116,6 +138,10 @@ impl Fake {
                             let body = opts.refusal.unwrap_or("refused");
                             return Err(refused.body(Some(body.into())).unwrap());
                         }
+                        if full {
+                            let refused = http::Response::builder().status(429);
+                            return Err(refused.body(Some("refused".into())).unwrap());
+                        }
                         if opts.refuse_numbers.contains(&n) {
                             return Err(http::Response::builder()
                                 .status(503)
@@ -142,6 +168,8 @@ impl Fake {
                         return;
                     };
                     connections.fetch_add(1, Ordering::SeqCst);
+                    live.fetch_add(1, Ordering::SeqCst);
+                    let _live = Live(live);
                     loop {
                         tokio::select! {
                             frame = ws.next() => {
@@ -165,7 +193,7 @@ impl Fake {
                                 } else {
                                     json!({ "jsonrpc": "2.0", "id": msg["id"], "result": true })
                                 };
-                                match opts.with_ack.as_ref().filter(|_| reply.get("result").is_some() && method.ends_with("Subscribe")) {
+                                match opts.with_ack.as_ref().filter(|(m, _)| reply.get("result").is_some() && method.strip_suffix("Subscribe") == m.strip_suffix("Notification")) {
                                     // both frames go into the write buffer and leave in one flush
                                     Some((m, r)) => {
                                         let note = json!({ "jsonrpc": "2.0", "method": m, "params": { "subscription": reply["result"], "result": r } });
@@ -203,6 +231,10 @@ impl Fake {
 
     fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    fn live(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
     }
 
     fn handshakes(&self) -> Vec<(String, HashMap<String, String>)> {
@@ -255,6 +287,15 @@ fn reseeds(events: &Events) -> Vec<(u16, String, bool)> {
             }
         })
         .collect()
+}
+
+fn states(events: &Events) -> Vec<SocketState> {
+    let all = events.lock().unwrap();
+    let state = |(_, e): &(Instant, SocketEvent)| match e {
+        SocketEvent::State(s, _) => Some(*s),
+        _ => None,
+    };
+    all.iter().filter_map(state).collect()
 }
 
 fn fatals(events: &Events) -> Vec<carbium::Error> {
@@ -835,4 +876,157 @@ async fn price_subscribe_sends_an_empty_mints_list_as_it_is_not_as_the_whole_tab
         ]
     );
     socket.close();
+}
+
+const CLOSED: [SocketState; 3] = [
+    SocketState::Connecting,
+    SocketState::Open,
+    SocketState::Idle,
+];
+
+/// A signatureSubscribe gets its one message with its acknowledgement; the first `refuse_binds` subscribes are refused.
+fn telling(refuse_binds: usize) -> FakeOptions {
+    FakeOptions {
+        with_ack: Some((
+            "signatureNotification",
+            json!({ "context": { "slot": 2 }, "value": { "err": null } }),
+        )),
+        refuse_binds,
+        bind_error: Some(json!({ "code": -32602, "message": "invalid pubkey" })),
+        ..Default::default()
+    }
+}
+
+/// One signature watched to its message.
+async fn watch(socket: &CarbiumSocket) {
+    let mut sub = socket.signature_subscribe(&"5".repeat(64), None).unwrap();
+    assert!(sub.next().await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn the_last_subscription_ends_by_itself_and_the_socket_gives_its_connection_back() {
+    for how in ["its one message", "a refusal", "left while connecting"] {
+        let f = Fake::start(FakeOptions {
+            open_delay_ms: 100,
+            ..telling(usize::from(how == "a refusal"))
+        })
+        .await;
+        let (socket, events) = socket(&f.url, Carrier::Header);
+        match how {
+            "its one message" => watch(&socket).await,
+            "a refusal" => {
+                let mut sub = socket.account_subscribe("x", None).unwrap();
+                assert!(sub.ready().await.is_err());
+            }
+            _ => {
+                let mut sub = socket.slot_subscribe().unwrap();
+                until("connecting", 1000, || !states(&events).is_empty()).await;
+                sub.unsubscribe();
+            }
+        }
+        until("the connection given back", 2000, || {
+            f.connections() == 1 && f.live() == 0
+        })
+        .await;
+        until("idle", 1000, || states(&events) == CLOSED).await;
+        socket.close();
+    }
+}
+
+#[tokio::test]
+async fn an_unsubscribe_in_backoff_makes_no_new_connection() {
+    let f = Fake::start(FakeOptions::default()).await;
+    let (socket, events) = socket(&f.url, Carrier::Header);
+    let mut sub = socket.slot_subscribe().unwrap();
+    sub.ready().await.unwrap();
+    f.close_all(1012, "stream_gap_reseed_required");
+    until("backoff", 1000, || {
+        states(&events).last() == Some(&SocketState::Backoff)
+    })
+    .await;
+    drop(sub);
+    until("idle", 2000, || {
+        states(&events).last() == Some(&SocketState::Idle)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((f.connections(), reseeds(&events)), (1, vec![]));
+    assert_eq!(states(&events).len(), 4, "{:?}", states(&events));
+    let mut next = socket.slot_subscribe().unwrap();
+    next.ready().await.unwrap();
+    until("the gap told", 1000, || !reseeds(&events).is_empty()).await;
+    let told = (1012, "stream_gap_reseed_required".to_string(), true);
+    assert_eq!((f.connections(), reseeds(&events)), (2, vec![told]));
+}
+
+#[tokio::test]
+async fn a_socket_with_a_live_subscription_stays_open_when_others_end() {
+    let f = Fake::start(telling(1)).await;
+    let (socket, events) = socket(&f.url, Carrier::Header);
+    let mut refused = socket.account_subscribe("x", None).unwrap();
+    let mut live = socket.slot_subscribe().unwrap();
+    assert!(refused.ready().await.is_err());
+    let id = live.ready().await.unwrap();
+    watch(&socket).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    f.notify(
+        id,
+        "slotNotification",
+        json!({ "slot": 9, "parent": 8, "root": 7 }),
+    );
+    assert!(live.next().await.unwrap().is_ok());
+    assert_eq!((states(&events), f.live()), (CLOSED[..2].to_vec(), 1));
+}
+
+#[tokio::test]
+async fn signatures_watched_one_after_another_share_a_connection() {
+    let f = Fake::start(telling(0)).await;
+    let (socket, events) = socket(&f.url, Carrier::Header);
+    for _ in 0..60 {
+        watch(&socket).await;
+        tokio::time::sleep(Duration::from_millis(15)).await; // in all past the wait of the first
+    }
+    assert_eq!(
+        (f.connections(), states(&events)),
+        (1, CLOSED[..2].to_vec())
+    );
+    // Past the wait each watch opens the socket again; nothing was subscribed meanwhile, so there is nothing to re-read.
+    until("idle", 2000, || states(&events) == CLOSED).await;
+    watch(&socket).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((f.connections(), reseeds(&events)), (2, vec![]));
+}
+
+#[tokio::test]
+async fn a_subscribe_right_behind_the_last_unsubscribe_waits_for_no_backoff_and_tells_a_reseed() {
+    let f = Fake::start(FakeOptions::default()).await;
+    let (socket, events) = socket(&f.url, Carrier::Header);
+    for _ in 0..10 {
+        let mut sub = socket.slot_subscribe().unwrap();
+        sub.ready().await.unwrap();
+        drop(sub);
+    }
+    until("the last close", 1000, || f.live() == 0).await;
+    assert!(!states(&events).contains(&SocketState::Backoff));
+    let told = (1000, "no subscriptions".to_string(), false);
+    assert_eq!((f.connections(), reseeds(&events)), (10, vec![told; 9]));
+}
+
+#[tokio::test]
+async fn twelve_sockets_each_unsubscribed_when_it_has_what_it_wants_stay_under_a_cap_of_five() {
+    let f = Fake::start(FakeOptions {
+        cap: Some(5),
+        ..Default::default()
+    })
+    .await;
+    let mut kept = Vec::new();
+    for _ in 0..12 {
+        let (socket, _) = socket(&f.url, Carrier::Header);
+        let mut sub = socket.slot_subscribe().unwrap();
+        sub.ready().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(sub);
+        kept.push(socket);
+    }
+    assert_eq!((f.connections(), f.handshakes().len()), (12, 12));
 }
