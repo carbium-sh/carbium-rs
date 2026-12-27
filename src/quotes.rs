@@ -54,12 +54,13 @@ fn texts(v: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-/// A whole number from 1, or its digits as text without a leading zero.
-fn amount(v: &Value) -> Option<u64> {
+/// A whole number, or its digits as text without a leading zero.
+fn digits(v: &Value) -> Option<u64> {
     match v {
-        Value::String(s) if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) => None,
+        Value::String(s) if s.bytes().any(|b| !b.is_ascii_digit()) => None,
+        Value::String(s) if s.starts_with('0') && s != "0" => None,
         Value::String(s) => s.parse().ok(),
-        _ => v.as_u64().filter(|&n| n > 0),
+        _ => v.as_u64(),
     }
 }
 
@@ -69,13 +70,13 @@ fn quote(params: &Map<String, Value>) -> Option<pb::QuoteRequest> {
         match name.as_str() {
             "src_mint" => m.src_mint = text(v)?,
             "dst_mint" => m.dst_mint = text(v)?,
-            "amount_in" => m.amount_in = amount(v)?,
+            "amount_in" => m.amount_in = digits(v).filter(|&n| n > 0)?,
             "slippage_bps" => m.slippage_bps = Some(whole(v, 5000)?),
             "dex" => m.dex = v.as_str().map(|s| vec![s.into()]).or_else(|| texts(v))?,
             "txVersion" => m.tx_version = Some(whole(v, 1)?),
             "swapTag" => m.swap_tag = Some(whole(v, 1)?),
             "maxAccounts" => m.max_accounts = Some(v.as_u64()?),
-            "integrator_fee_bps" => m.integrator_fee_bps = Some(whole(v, 5000)?),
+            "integrator_fee_bps" => m.integrator_fee_bps = Some(whole(&digits(v)?.into(), 5000)?),
             "integrator_fee_account" => m.integrator_fee_account = Some(text(v)?),
             "user_pubkey" => m.user_pubkey = Some(text(v)?),
             "usd" => m.usd = v.as_bool()?,
