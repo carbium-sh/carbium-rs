@@ -16,10 +16,15 @@ jobs:
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component clippy,rustfmt && rustup default ${{ matrix.toolchain }}
       - run: cargo test --locked -- --test-threads=1
       - run: cargo test --locked --all-features -- --test-threads=1
+      - run: cargo check --locked --features quotes
       - if: matrix.toolchain == '1.100.0'
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - if: matrix.toolchain == '1.100.0'
         run: cargo package --locked --list
+      - name: gRPC only behind its features
+        run: |
+          cargo tree --locked -e normal --features quotes --prefix none | grep -q '^tonic '
+          if cargo tree --locked -e normal --prefix none | grep -E '^(tonic|prost)'; then exit 1; fi
   generated:
     runs-on: ubuntu-latest
     steps:
@@ -33,4 +38,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt && rustup default 1.100.0
       - run: python3 scripts/generate.py spec-repo/openrpc.json && cargo fmt -- src/gen.rs && git diff --exit-code src/gen.rs
+      - run: cargo run --locked --manifest-path scripts/gen-quotes/Cargo.toml && cargo fmt -- src/quotes_pb.rs tests/common/quotes_pb.rs && git diff --exit-code src/quotes_pb.rs tests/common/quotes_pb.rs
       - run: cmp spec/served.json spec-repo/served.json && cmp spec/examples.json spec-repo/examples.json
+      - run: cmp spec/quotes.proto spec-repo/proto/carbium/quotes/v1/quotes.proto && cmp spec/quotes-cases.json spec-repo/quotes-cases.json

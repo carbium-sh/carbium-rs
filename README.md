@@ -16,7 +16,7 @@ cargo add serde_json
 ```
 Every Rust example here is a whole program: copy it into `src/main.rs`. One that needs more names its `cargo add` line.
 
-Carbon Stream, WebSocket subscriptions and webhook checks are features: `cargo add carbium --features stream,ws,webhooks`.
+Quotes over gRPC, Carbon Stream, WebSocket subscriptions and webhook checks are features: `cargo add carbium --features quotes,stream,ws,webhooks`.
 To update: `cargo update -p carbium`; each version's notes are at https://github.com/carbium-sh/carbium-rs/releases.
 
 ## Quick start
@@ -375,6 +375,33 @@ them tonic 0.14 (with native TLS roots), prost and `solana-pubkey`; the message 
 `carbium::stream::proto`. To build it needs nothing installed: the proto crate compiles its `.proto` files with a
 vendored `protoc` (`protoc-bin-vendored`) at build time.
 
+## Carbon Quotes (quote, swap, prices and health over gRPC)
+
+Turn on the `quotes` feature: `cargo add carbium --features quotes`. One line changes, and every method, param, answer, error and retry stays as it is:
+
+```rust,no_run
+use carbium::{Carbium, ClientOptions, QuoteParams, QuoteParamsAmountIn};
+
+const SOL: &str = "So11111111111111111111111111111111111111112";
+const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let client = Carbium::new(ClientOptions::default())?.with_carbon_quotes()?;
+    let amount = QuoteParamsAmountIn::Text("100000000".into()); // 0.1 SOL
+    let quote = client.quote(&QuoteParams::new(SOL.into(), USDC.into(), amount, 50)).await?;
+    println!("{} base units of USDC", quote.dest_amount_out);
+    Ok(())
+}
+```
+
+`quote`, `swap`, `prices` and `health` then go to services.carbium.sh:2053 over one long-lived connection, made at the
+first call, with the client's key and timeout. Every other method goes over HTTP, and so does a quote-plane call the
+gRPC contract does not cover (an older param name, a null, an empty list), so the service answers it in its own words.
+An answer field newer than this version's contract is not in `extra` over gRPC. A client with an `endpoint` of its own
+keeps all its calls there, unless `with_carbon_quotes_at` names its gRPC endpoint. The connection uses rustls with the
+platform's certificate roots under `native-tls` too, and no HTTP proxy.
+
 ## Webhooks
 
 Turn on the `webhooks` feature. This example answers the deliveries with axum; put HTTPS in front of it.
@@ -539,7 +566,7 @@ yet is `None`. A token's `symbol` and `name` are `''` until the mint is resolved
 
 The default build is the JSON-RPC client and the account, DCA and token clients on reqwest (rustls with
 the platform's certificate roots, HTTP/2, the system proxy), serde, serde_json, serde_path_to_error, thiserror and
-tokio's timer. `webhooks` adds hmac, sha2 and base64; `ws` adds tokio-tungstenite and futures-util; `stream` adds the Yellowstone gRPC client (see Carbon Stream). `native-tls` uses
+tokio's timer. `webhooks` adds hmac, sha2 and base64; `ws` adds tokio-tungstenite and futures-util; `quotes` adds tonic, prost and base64; `stream` adds the Yellowstone gRPC client (see Carbon Stream). `native-tls` uses
 the system's TLS library instead of rustls: `default-features = false, features = ["native-tls"]`. On Linux that needs
 the OpenSSL headers and pkg-config to build (Debian and Ubuntu: `apt install libssl-dev pkg-config`). Carbon Stream
 always uses rustls.
@@ -564,7 +591,8 @@ do not serve is refused before it is sent; token `batch` takes 1 to 500 mints.
 ## Working on the crate
 
 `src/gen.rs` is generated from the spec repo's `openrpc.json`: `python3 scripts/generate.py <openrpc.json>`, then
-`cargo fmt`. Once per clone, point git at the hooks folder with `git config core.hooksPath hooks`: the leak check in
+`cargo fmt`. `src/quotes_pb.rs` and the tests' server come from `spec/quotes.proto`:
+`cargo run --manifest-path scripts/gen-quotes/Cargo.toml`, then `cargo fmt`. Once per clone, point git at the hooks folder with `git config core.hooksPath hooks`: the leak check in
 `scripts/leak-check.sh` then guards every upload, as it does in CI.
 
 MIT. Issues: https://github.com/carbium-sh/carbium-rs/issues. Docs: https://carbium.sh/docs and https://carbium.sh/skill.md.
