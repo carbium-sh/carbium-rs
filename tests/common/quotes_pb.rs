@@ -293,7 +293,7 @@ pub struct QuoteError {
     /// error.data.retryable
     #[prost(bool, optional, tag = "6")]
     pub retryable: ::core::option::Option<bool>,
-    /// how long to wait, where waiting helps
+    /// the wait JSON-RPC sends as Retry-After
     #[prost(uint64, optional, tag = "7")]
     pub retry_after_ms: ::core::option::Option<u64>,
     /// error.data as JSON text; empty when there is none

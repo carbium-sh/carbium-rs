@@ -4,8 +4,9 @@ syntax = "proto3";
 // names. Send the key as metadata: x-api-key, x-token or authorization ("Bearer <key>").
 // Token amounts are whole base units, mints and accounts base58. A quote_id is good on both: quote over JSON-RPC, swap over gRPC, or
 // the other way round.
-// A refusal is a gRPC status whose details hold a google.rpc.Status with a QuoteError, and a google.rpc.RetryInfo where waiting helps.
-// ABORTED means: ask for a new quote, never send the same quote_id again. FAILED_PRECONDITION means: a new quote does not help either.
+// A refusal is a gRPC status whose details hold a google.rpc.Status with a QuoteError, and a google.rpc.RetryInfo when JSON-RPC sends
+// Retry-After. ABORTED means: ask for a new quote (after that wait, if there is one), never send the same quote_id again.
+// FAILED_PRECONDITION means: a new quote does not help either.
 package carbium.quotes.v1;
 
 service CarbonQuotes {
@@ -176,7 +177,7 @@ message QuoteError {
   string reason = 4;                   // error.data.reason, else error.data.code
   string why = 5;                      // error.data.why where it is text
   optional bool retryable = 6;         // error.data.retryable
-  optional uint64 retry_after_ms = 7;  // how long to wait, where waiting helps
+  optional uint64 retry_after_ms = 7;  // the wait JSON-RPC sends as Retry-After
   string data_json = 8;                // error.data as JSON text; empty when there is none
   bool data_cut = 9;                   // error.data was too large for a trailer and is left out
 }
