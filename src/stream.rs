@@ -150,20 +150,22 @@ pub fn build_request(filters: &StreamFilters) -> Result<SubscribeRequest> {
             if t.cuckoo_account_include.is_some() {
                 return Err(refused(&format!("{kind}.{name}.cuckooAccountInclude")));
             }
-            let bare = t.vote.is_none()
-                && t.failed.is_none()
-                && t.signature.is_none()
-                && t.account_include.is_empty()
-                && t.account_exclude.is_empty()
-                && t.account_required.is_empty();
-            if bare {
-                return Err(Error::new(
-                    ErrorKind::Request,
-                    format!(
-                        "{kind}.{name} is a bare transaction filter: name accountInclude, accountRequired, accountExclude, signature, vote or failed"
-                    ),
-                ));
-            }
+            let named = t.signature.as_deref().is_some_and(|s| !s.is_empty())
+                || !t.account_include.is_empty()
+                || !t.account_required.is_empty();
+            let why = if named {
+                continue;
+            } else if kind == "transactionsStatus" {
+                "names no account and no signature: a status stream needs accountInclude, accountRequired or signature"
+            } else if t.vote.is_none() && t.failed.is_none() {
+                "is a bare transaction filter: name accountInclude, accountRequired or signature, or set vote or failed"
+            } else {
+                continue;
+            };
+            return Err(Error::new(
+                ErrorKind::Request,
+                format!("{kind}.{name} {why}"),
+            ));
         }
     }
     for (name, f) in &filters.blocks {

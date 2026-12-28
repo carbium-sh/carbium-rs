@@ -274,9 +274,11 @@ commitment, no slot seen yet, a floor past the last slot or one that cannot be r
 retained to replay) it asks you to re-seed before it goes live; a resume can replay one slot you already saw, so dedupe
 on slot and signature. The seven filter kinds the service serves (accounts, slots, transactions, transactions_status,
 blocks, blocks_meta, entry) are the only ones offered, and shapes it refuses are refused before any call: cuckoo
-filters, `token_accounts`, `include_update_parent`, a bare transaction filter with nothing named, and `from_slot` above
-processed commitment. The unary calls are `get_slot`, `get_block_height`, `get_latest_blockhash`, `is_blockhash_valid`,
-`get_version`, `ping` and `subscribe_replay_info`; calls on one client run side by side. `subscribe` opens one plain
+filters, `token_accounts`, `include_update_parent`, a `transactions_status` filter that names no account and no
+signature (`account_exclude` alone does not count), a `transactions` filter that names neither and sets neither `vote`
+nor `failed`, and `from_slot` above processed commitment. The unary calls are `get_slot`, `get_block_height`,
+`get_latest_blockhash`, `is_blockhash_valid`, `get_version`, `ping` and `subscribe_replay_info`; calls on one client run
+side by side. `subscribe` opens one plain
 stream with no reconnect, which you can `ping`. Updates wait in a small queue (32 frames): a slow reader slows the
 stream, and the service cuts a reader that takes nothing for 10 s. `close()` ends the events with `Stopped(None)`.
 
