@@ -133,8 +133,7 @@ answer.
 
 Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee list is quoted with no router fee
 (`fee_skipped` is `Some(FeeSkipped::Waived)` and `platform_fee` is `None`) unless you ask an integrator fee.
-`ask.xmm = Some(0)` keeps the xMM venue out of the route, and `ask.usd = Some(true)` adds `src_amount_usd` and
-`dst_amount_usd`, or `usd_unavailable`.
+`ask.usd = Some(true)` adds `src_amount_usd` and `dst_amount_usd`, or `usd_unavailable`.
 
 Quote with `quote`. The old REST path `GET /cq1/quote` is no longer offered, and with it went `Carbium::cq1_quote`,
 the `Cq1Quote`, `Cq1RouteLeg` and `Cq1SwapInfo` types and `REST_ROUTES`; to move off it, see
