@@ -109,9 +109,10 @@ pub fn decide_retry(ctx: &RetryContext) -> Option<RetryPlan> {
         }
         200 if field(ctx.data, "reason").is_some() => None, // a door policy answer at 200 is final
         200 => match code? {
-            -32602 => msg
-                .starts_with("the walk read no history")
-                .then_some(STANDARD),
+            // the same words with a token filter named stay true on every try
+            -32602 => (msg.starts_with("the walk read no history")
+                && !msg.starts_with("the walk read no history: a token filter"))
+            .then_some(STANDARD),
             -32016 => {
                 let behind = match (
                     field(ctx.data, "contextSlot").and_then(Value::as_f64),

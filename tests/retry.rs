@@ -646,6 +646,18 @@ fn every_row_of_the_retry_table() {
             std,
         ),
         (
+            "200 -32602 walk with a token filter",
+            row(
+                "getTransactionsForAddress",
+                200,
+                Some(-32602),
+                "the walk read no history: a token filter's pages come from the address history index, and it has none for this request. Check the address, the commitment (confirmed or finalized) and the paginationToken, which is a signature an earlier page of this method returned",
+                None,
+                None,
+            ),
+            None,
+        ),
+        (
             "200 -32602 other",
             row("getSlot", 200, Some(-32602), "invalid params", None, None),
             None,

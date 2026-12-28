@@ -415,6 +415,31 @@ async fn shapes_the_service_refuses_are_refused_before_anything_is_sent() {
     f.transactions
         .insert("all".into(), SubscribeRequestFilterTransactions::default());
     cases.push(("bare transaction filter", f));
+    let excluded = SubscribeRequestFilterTransactions {
+        account_exclude: vec!["p".into()],
+        ..Default::default()
+    };
+    let mut f = slots();
+    f.transactions.insert("t".into(), excluded.clone());
+    cases.push(("a transaction filter that only excludes", f));
+    for unnamed in [
+        SubscribeRequestFilterTransactions {
+            vote: Some(false),
+            ..Default::default()
+        },
+        SubscribeRequestFilterTransactions {
+            failed: Some(false),
+            ..excluded.clone()
+        },
+        SubscribeRequestFilterTransactions {
+            signature: Some(String::new()),
+            ..Default::default()
+        },
+    ] {
+        let mut f = slots();
+        f.transactions_status.insert("t".into(), unnamed);
+        cases.push(("a status filter that names nothing", f));
+    }
     let mut f = slots();
     f.transactions_status.insert(
         "t".into(),

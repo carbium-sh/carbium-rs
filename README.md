@@ -133,8 +133,7 @@ answer.
 
 Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee list is quoted with no router fee
 (`fee_skipped` is `Some(FeeSkipped::Waived)` and `platform_fee` is `None`) unless you ask an integrator fee.
-`ask.xmm = Some(0)` keeps the xMM venue out of the route, and `ask.usd = Some(true)` adds `src_amount_usd` and
-`dst_amount_usd`, or `usd_unavailable`.
+`ask.usd = Some(true)` adds `src_amount_usd` and `dst_amount_usd`, or `usd_unavailable`.
 
 Quote with `quote`. The old REST path `GET /cq1/quote` is no longer offered, and with it went `Carbium::cq1_quote`,
 the `Cq1Quote`, `Cq1RouteLeg` and `Cq1SwapInfo` types and `REST_ROUTES`; to move off it, see
@@ -183,8 +182,8 @@ for: the error comes back at once with it in `retry_after_ms()`; at most 4 attem
 otherwise; a 500, 502, 503 or 504 on a read is retried (a 504 once), except a 502 `response too large`, a 504 `upstream_slow` and the 503s that say
 no quote service stands behind the endpoint (`quote upstream not configured`, `swap upstream not configured`, `quote
 plane upstream not configured`). `sendTransaction`, 401, 402 (credits exhausted), 403, bad params
-(apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried), unknown methods and
-every answer marked `retryable: false` are never retried. In a batch, only the calls refused with
+(apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried unless it names a
+token filter: then check the address, the commitment and the pagination token), unknown methods and every answer marked `retryable: false` are never retried. In a batch, only the calls refused with
 `HISTORY_INDEX_UNAVAILABLE` or `das upstream timed out` are sent again, within the same attempt count, and none when the
 batch holds a `sendTransaction`. `ClientOptions { retry: None, .. }` turns retries off, and
 `RetryOptions { max_attempts, .. }` lowers the attempt count. Keys never appear in error messages, data, Debug output or
@@ -275,9 +274,11 @@ commitment, no slot seen yet, a floor past the last slot or one that cannot be r
 retained to replay) it asks you to re-seed before it goes live; a resume can replay one slot you already saw, so dedupe
 on slot and signature. The seven filter kinds the service serves (accounts, slots, transactions, transactions_status,
 blocks, blocks_meta, entry) are the only ones offered, and shapes it refuses are refused before any call: cuckoo
-filters, `token_accounts`, `include_update_parent`, a bare transaction filter with nothing named, and `from_slot` above
-processed commitment. The unary calls are `get_slot`, `get_block_height`, `get_latest_blockhash`, `is_blockhash_valid`,
-`get_version`, `ping` and `subscribe_replay_info`; calls on one client run side by side. `subscribe` opens one plain
+filters, `token_accounts`, `include_update_parent`, a `transactions_status` filter that names no account and no
+signature (`account_exclude` alone does not count), a `transactions` filter that names neither and sets neither `vote`
+nor `failed`, and `from_slot` above processed commitment. The unary calls are `get_slot`, `get_block_height`,
+`get_latest_blockhash`, `is_blockhash_valid`, `get_version`, `ping` and `subscribe_replay_info`; calls on one client run
+side by side. `subscribe` opens one plain
 stream with no reconnect, which you can `ping`. Updates wait in a small queue (32 frames): a slow reader slows the
 stream, and the service cuts a reader that takes nothing for 10 s. `close()` ends the events with `Stopped(None)`.
 
