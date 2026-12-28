@@ -148,6 +148,18 @@ the minimum and nothing else of yours falls. The TypeScript SDK's `swapRefusals`
 checks and are the reference for the byte layout:
 https://github.com/carbium-sh/carbium-js/blob/main/packages/sdk/src/swap-check.ts
 
+A swap your app pays for, on any pair: `client.swap_sponsored(&SwapParams::new(quote.quote_id, user), &app)` names
+your app's own wallet as payer. It covers the network fee and the rent of every account the swap leaves open and is
+not paid back; the user needs no SOL beyond the SOL they sell. The answer says what that can cost the payer:
+`network_fee_lamports`, `lend_lamports` (what the router borrows from it inside the swap), `payer_accounts` (each
+token account it opens; that stays its owner's, the user or your integrator fee wallet) and `payer_max_lamports`, all
+of it together. A user can close an account you opened and keep its rent, so limit what you pay per user. The payer
+signs key 0, the user key 1, over the same bytes. This crate does not check the transaction: before either signs, run
+the TypeScript SDK's two checks on it with `feePayer` and `repaid: false`, or the list under "Fee payer" in
+https://carbium.sh/skill/quote.md. Two refusals of its own: `fee_payer_short`, the payer holds less than
+`payer_max_lamports` and a wallet's rent minimum (fund it), or is no plain wallet; and `gasless_out_short`, the user
+would keep some SOL but less than that minimum: on a swap from SOL, sell all of it or leave the minimum.
+
 Decode `swap.transaction` from base64, sign it with your own wallet (for example as a `VersionedTransaction` from
 solana-sdk), encode it as base64 again and pass it to `send_transaction` with `encoding: base64` and
 `skipPreflight: true`, as above. Then poll

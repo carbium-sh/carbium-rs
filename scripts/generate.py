@@ -14,6 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 doc = json.loads(Path(sys.argv[1]).read_text())
 schemas: dict[str, dict] = doc["components"]["schemas"]
+# fee_payer's object form is swap_sponsored's alone (src/swap.rs): fee_payer stays the Option<String> that callers set and read.
+if sorted(schemas.pop("SwapSponsor")["properties"]) != ["key", "repaid"]:
+    sys.exit("SwapSponsor changed: update swap_sponsored in src/swap.rs first")
+for fields in (schemas["SwapParams"]["properties"], {p["name"]: p["schema"] for m in doc["methods"] if m["name"] == "swap" for p in m["params"]}):
+    fields["fee_payer"]["anyOf"].remove({"$ref": "#/components/schemas/SwapSponsor"})
 rpc = [m for m in doc["methods"] if "servers" not in m]
 subscriptions = [m["name"] for m in doc["methods"] if "servers" in m and m["name"].endswith("Subscribe")]
 
