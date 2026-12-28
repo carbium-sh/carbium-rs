@@ -207,6 +207,9 @@ tab or line break. An http:// or ws:// endpoint is refused unless its host is lo
 set in the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) is outside it, and the HTTP client sends even a
 loopback request through that proxy unless `NO_PROXY` names the host.
 
+Every JSON-RPC call over HTTP names this package and its version in the header `solana-client` (`rust/carbium@<version>`), so that we
+can count which versions are in use. It holds no key and nothing about your app.
+
 ## WebSocket subscriptions
 
 Turn on the `ws` feature. A tokio runtime must be running.
