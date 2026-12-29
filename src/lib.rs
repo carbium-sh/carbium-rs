@@ -1,4 +1,8 @@
-#![doc = include_str!("../README.md")]
+// The README's programs need every feature, so its doctests run with all of them on.
+#![cfg_attr(
+    any(not(doctest), all(feature = "stream", feature = "webhooks", feature = "ws")),
+    doc = include_str!("../README.md")
+)]
 
 // The crate names itself, so code written against the public API also builds inside it (the served test).
 extern crate self as carbium;
