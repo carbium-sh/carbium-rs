@@ -451,6 +451,29 @@ hourly, latency, quote, quote_detail), `account()` (get, balance, invoices, paym
 deleted since. A raw key or webhook secret in an answer is a `carbium::Secret`: its Debug shows only the
 prefix, and `expose()` gives the value. Payments, plan changes and making account keys stay on the dashboard.
 
+To work with Carbium, send a request. It goes to Carbium in your name, so read it before you send it. `id` is a UUID you
+make, for example with the `uuid` crate: the same `id` sent again makes no second request.
+
+```rust,no_run
+use carbium::{CarbiumAccount, account::{AccountOptions, PartnerRequest}};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let account = CarbiumAccount::new(AccountOptions::new(std::env::var("CARBIUM_ACCOUNT_KEY")?))?;
+    for kind in account.partners().questions().await?.kinds {
+        println!("{}: {}", kind.id, kind.name); // kind.fields are the questions that go into details
+    }
+    let id = std::env::args().nth(1).ok_or("usage: cargo run -- <a UUID, for example from uuidgen>")?;
+    let mut request = PartnerRequest::new(id, "other", "Ada Example", "ada@example.com", "Example Labs", "We would like to show your quotes in our app.");
+    request.details.insert("subject".into(), "Quotes in our app".into());
+    match account.partners().request(&request).await {
+        Ok(sent) => println!("sent, reference {}", sent.reference),
+        Err(error) => println!("{error}: {:?}", error.data()), // a 400 names the first wrong answer: code, field and reason
+    }
+    Ok(())
+}
+```
+
 ## DCA API
 
 ```rust,no_run

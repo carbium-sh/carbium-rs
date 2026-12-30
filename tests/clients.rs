@@ -3,7 +3,9 @@
 
 mod common;
 
-use carbium::account::{AccountOptions, CreatedKey, CreditsIntentRequest, UsageQuery};
+use carbium::account::{
+    AccountOptions, CreatedKey, CreditsIntentRequest, PartnerRequest, UsageQuery,
+};
 use carbium::dca::{
     DcaAmount, DcaFrequency, DcaInterval, DcaOpenRequest, DcaOptions, DcaQuoteRequest,
     DcaSendRequest, DcaSent, DcaUpdateRequest, DcaWithdrawRequest,
@@ -648,6 +650,123 @@ async fn the_balance_answers_runway_secs_in_seconds_or_none() {
         (some.runway_secs.and_then(|n| n.as_u64()), none.runway_secs),
         (Some(34473600), None)
     );
+}
+
+fn partner_request() -> PartnerRequest {
+    let mut r = PartnerRequest::new(
+        "6f1c1b7e-6f0f-4a53-9a0e-2f1f6f1d8f10",
+        "amm",
+        "Ada Example",
+        "ada@example.com",
+        "Example Labs",
+        "We would like to be routed.",
+    );
+    r.details = json!({ "pool_type": ["bins"], "interface": "on_chain" })
+        .as_object()
+        .unwrap()
+        .clone();
+    r
+}
+
+#[tokio::test]
+async fn the_partner_questions_are_read_with_a_key_and_without() {
+    let s = Planted::start(vec![Reply::json(200, json!({ "version": 1, "later": 1,
+        "common": [{ "id": "message", "label": "What?", "type": "long", "required": true, "min": 20, "max": 4000, "last": true }],
+        "kinds": [{ "id": "amm", "name": "AMM or DEX", "heading": "Your AMM", "later": {}, "fields": [
+            { "id": "interface", "label": "IDL or SDK", "type": "one", "required": true, "choices": [{ "id": "link", "label": "Link" }] },
+            { "id": "interface_url", "label": "Link to it", "type": "url", "required": true, "later": [], "when": { "field": "interface", "is": ["link"] } }
+        ] }] })).into()])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    let q = a.partners().questions().await.unwrap();
+    assert_eq!((q.common[0].min, q.common[0].last), (Some(20), true));
+    let f = &q.kinds[0].fields;
+    assert_eq!(
+        (f[0].field_type.as_str(), f[0].choices[0].id.as_str()),
+        ("one", "link")
+    );
+    let when = f[1].when.as_ref().unwrap();
+    assert_eq!(
+        (when.field.as_str(), when.is.as_slice()),
+        ("interface", &["link".to_string()][..])
+    );
+    assert_eq!(carbium::partner_questions(&s.url).await.unwrap(), q);
+    let seen = s.seen();
+    for r in &seen {
+        assert_eq!(
+            (r.method.as_str(), r.path.as_str()),
+            ("GET", "/v1/partners")
+        );
+    }
+    assert_eq!(
+        (
+            seen[0].headers.get("authorization"),
+            seen[1].headers.get("authorization")
+        ),
+        (Some(&format!("Bearer {}", account_key())), None)
+    );
+}
+
+#[tokio::test]
+async fn a_partner_request_goes_out_once_as_given_and_a_400_names_the_field() {
+    let id = partner_request().id;
+    let s = Planted::start(vec![
+        Reply::json(202, json!({ "id": id, "reference": "6f1c1b7e", "kind": "amm" })).into(),
+        Reply::json(400, json!({ "error": "bad_request", "message": "Website: an answer is needed", "code": "required", "field": "website", "reason": "an answer is needed" })).into(),
+        Reply::json(503, json!({ "error": "unavailable", "message": "try again" })).into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    let done = a.partners().request(&partner_request()).await.unwrap();
+    assert_eq!(
+        (done.id, done.reference.as_str(), done.kind.as_str()),
+        (id.clone(), "6f1c1b7e", "amm")
+    );
+    let sent = &s.seen()[0];
+    assert_eq!(
+        (
+            sent.method.as_str(),
+            sent.path.as_str(),
+            sent.headers.get("authorization")
+        ),
+        (
+            "POST",
+            "/v1/partners",
+            Some(&format!("Bearer {}", account_key()))
+        )
+    );
+    assert_eq!(
+        sent.json(),
+        json!({ "id": id, "kind": "amm", "name": "Ada Example", "email": "ada@example.com", "company": "Example Labs",
+            "message": "We would like to be routed.", "details": { "pool_type": ["bins"], "interface": "on_chain" } })
+    );
+    let e = a.partners().request(&partner_request()).await.unwrap_err();
+    let said = e.data().unwrap();
+    assert_eq!(
+        (
+            e.http_status(),
+            &said["code"],
+            &said["field"],
+            &said["reason"]
+        ),
+        (
+            400,
+            &json!("required"),
+            &json!("website"),
+            &json!("an answer is needed")
+        )
+    );
+    let e = a.partners().request(&partner_request()).await.unwrap_err();
+    assert_eq!((e.http_status(), e.is_retryable()), (503, true));
+    assert_eq!(s.count(), 3, "the client sent a request again");
 }
 
 #[tokio::test]
