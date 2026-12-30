@@ -102,10 +102,11 @@ before running one in a loop.
 With a key, the quote plane needs the account's quote module (free plan) and the quote scope on the key. With no key
 it answers at the limit above.
 
-From 1 January 2027 every quote plan has a number of quotes a month (https://carbium.sh/pricing.md). Past it the free plan
-answers 402 with the reason `FREE_QUOTES_SPENT` until the 1st of the next month, 00:00 UTC, and a paid plan goes on at up
-to 10 calls a second, above that 429 `QUOTES_SPENT`. The account client's `usage().quote_detail` says in `month` how many
-are used.
+From 1 January 2027 every quote plan has a number of quotes a month (https://carbium.sh/pricing.md). Past it, `quote`
+and `prices` on the free plan answer 402 with the reason `FREE_QUOTES_SPENT` until the 1st of the next month, 00:00
+UTC, or until you take a paid quote plan. On a paid plan they go on at up to 10 a second, once the quotes you added are
+used too, and above that answer 429 `QUOTES_SPENT`. The account client's `usage().quote_detail` says in `month` how
+many are used.
 
 ```rust,no_run
 use carbium::{Carbium, ClientOptions, QuoteParams, QuoteParamsAmountIn, SwapParams};
@@ -159,9 +160,10 @@ it.
 A quote with no route under `max_accounts` answers `-32055` (`ErrorKind::Route`): change the ask, a retry gives the same
 answer.
 
-Carbium's router fee depends on the pair: 0 between USDC and USDT and when SOL or USDC buys SPDR, 0.02% between SOL and
-USDC and between any other two of USDC, USDT, PYUSD, USDG, USD1 and USDS, 0.05% for every other pair. `platform_fee` in
-the quote names it, and is `None` when it is 0.
+Carbium's router fee depends on the pair: 0 between USDC and USDT and when SOL or USDC buys SPDR
+(`SPDRqi64yCd5seujmhHs6sdzCkkS5BqgJ4BN3arDDWA`), 0.02% between SOL and USDC and between any other two of USDC, USDT,
+PYUSD, USDG, USD1 and USDS, 0.05% for every other pair. `platform_fee` in the quote names it, and is `None` when no fee
+is taken: also on a very small amount, and for some Token-2022 tokens.
 
 Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee list is quoted with no router fee
 (`fee_skipped` is `Some(FeeSkipped::Waived)` and `platform_fee` is `None`) unless you ask an integrator fee.
