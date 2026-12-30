@@ -1,5 +1,7 @@
 # carbium
 
+The guide in your language: [Español](https://carbium.sh/es/sdk/rust) · [日本語](https://carbium.sh/ja/sdk/rust) · [Português](https://carbium.sh/pt/sdk/rust) · [한국어](https://carbium.sh/ko/sdk/rust) · [简体中文](https://carbium.sh/zh/sdk/rust) · [Bahasa Indonesia](https://carbium.sh/id/sdk/rust) · [Deutsch](https://carbium.sh/de/sdk/rust) · [Français](https://carbium.sh/fr/sdk/rust) · [Italiano](https://carbium.sh/it/sdk/rust)
+
 Typed async Rust client for Carbium's Solana services on [services.carbium.sh](https://carbium.sh): JSON-RPC (every
 served method, DAS included), the quote plane (quote, swap, prices, health), the account API, webhook signature checks,
 the DCA API on the dex, the token API, WebSocket subscriptions and Carbon Stream (Yellowstone gRPC). Built on tokio and reqwest, with addresses and signatures as strings, so the
@@ -395,8 +397,9 @@ async fn main() -> carbium::Result<()> {
 }
 ```
 
-`quote`, `swap`, `prices` and `health` then go to services.carbium.sh:2053 over one long-lived connection, made at the
-first call, with the client's key and timeout. Every other method goes over HTTP, and so does a quote-plane call the
+`quote`, `swap`, `prices` and `health` then go to services.carbium.sh over one long-lived gRPC connection, on port 443 like every
+other call, made at the first call, with the client's key and timeout. The service also answers on port 2053:
+`with_carbon_quotes_at("https://services.carbium.sh:2053")`. Every other method goes over HTTP, and so does a quote-plane call the
 gRPC contract does not cover (an older param name, a null, an empty list), so the service answers it in its own words.
 An answer field newer than this version's contract is not in `extra` over gRPC. A client with an `endpoint` of its own
 keeps all its calls there, unless `with_carbon_quotes_at` names its gRPC endpoint. The connection uses rustls with the

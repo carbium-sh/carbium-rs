@@ -453,7 +453,7 @@ impl Carbium {
     }
 
     /// The same client with `quote`, `swap`, `prices` and `health` over gRPC (Carbon Quotes,
-    /// services.carbium.sh:2053): the same params, answers, errors and retries. A call the gRPC contract does not cover
+    /// services.carbium.sh): the same params, answers, errors and retries. A call the gRPC contract does not cover
     /// goes over HTTP as before, and so does every other method. A client with an endpoint of its own keeps all calls
     /// there: name its gRPC endpoint with [`Carbium::with_carbon_quotes_at`]. Needs no runtime; the connection is made
     /// at the first call.

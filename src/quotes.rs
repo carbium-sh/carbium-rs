@@ -20,7 +20,7 @@ use crate::quotes_pb as pb;
 use crate::transport::{NoAnswer, check_endpoint};
 
 /// The default endpoint of Carbon Quotes.
-pub(crate) const DEFAULT_QUOTES_ENDPOINT: &str = "https://services.carbium.sh:2053";
+pub(crate) const DEFAULT_QUOTES_ENDPOINT: &str = "https://services.carbium.sh";
 
 /// The largest answer read; the whole price table is a few megabytes.
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
