@@ -389,7 +389,7 @@ const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 async fn main() -> carbium::Result<()> {
     let client = Carbium::new(ClientOptions::default())?.with_carbon_quotes()?;
     let amount = QuoteParamsAmountIn::Text("100000000".into()); // 0.1 SOL
-    let quote = client.quote(&QuoteParams::new(SOL.into(), USDC.into(), amount, 50)).await?;
+    let quote = client.quote(&QuoteParams::new(SOL, USDC, amount, 50)).await?;
     println!("{} base units of USDC", quote.dest_amount_out);
     Ok(())
 }
