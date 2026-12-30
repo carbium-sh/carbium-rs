@@ -183,16 +183,21 @@ impl Planted {
                     };
                     tokio::time::sleep(reply.delay).await;
                     let mut out = format!(
-                        "HTTP/1.1 {} X\r\nconnection: close\r\ncontent-length: {}\r\nx-request-id: rid-{n}\r\n",
+                        "HTTP/1.1 {} X\r\nconnection: close\r\ncontent-length: {}\r\n",
                         reply.status,
                         reply.body.len()
                     );
-                    if !reply
-                        .headers
-                        .iter()
-                        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-                    {
-                        out.push_str("content-type: application/json\r\n");
+                    for (name, value) in [
+                        ("x-request-id", format!("rid-{n}")),
+                        ("content-type", "application/json".into()),
+                    ] {
+                        if !reply
+                            .headers
+                            .iter()
+                            .any(|(k, _)| k.eq_ignore_ascii_case(name))
+                        {
+                            out.push_str(&format!("{name}: {value}\r\n"));
+                        }
                     }
                     for (k, v) in &reply.headers {
                         out.push_str(&format!("{k}: {v}\r\n"));

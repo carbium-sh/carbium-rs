@@ -136,6 +136,8 @@ struct Inner {
 pub struct Carbium {
     inner: Arc<Inner>,
     retry: Option<RetryOptions>,
+    #[cfg(feature = "quotes")]
+    quotes: Option<Arc<crate::quotes::Quotes>>,
 }
 
 impl fmt::Debug for Carbium {
@@ -264,6 +266,21 @@ pub(crate) fn http_client() -> Result<reqwest::Client> {
         .map_err(|e| {
             Error::new(ErrorKind::Transport, "could not set up the HTTP client").with_cause(&e)
         })
+}
+
+/// A call that got no answer: the network, a cut connection or the timeout.
+pub(crate) struct NoAnswer {
+    pub timed_out: bool,
+    pub cause: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl From<reqwest::Error> for NoAnswer {
+    fn from(e: reqwest::Error) -> Self {
+        Self {
+            timed_out: e.is_timeout(),
+            cause: e.into(),
+        }
+    }
 }
 
 pub(crate) struct Answer {
@@ -430,6 +447,32 @@ impl Carbium {
         Ok(Self {
             inner: Arc::new(inner),
             retry: options.retry,
+            #[cfg(feature = "quotes")]
+            quotes: None,
+        })
+    }
+
+    /// The same client with `quote`, `swap`, `prices` and `health` over gRPC (Carbon Quotes,
+    /// services.carbium.sh): the same params, answers, errors and retries. A call the gRPC contract does not cover
+    /// goes over HTTP as before, and so does every other method. A client with an endpoint of its own keeps all calls
+    /// there: name its gRPC endpoint with [`Carbium::with_carbon_quotes_at`]. Needs no runtime; the connection is made
+    /// at the first call.
+    #[cfg(feature = "quotes")]
+    pub fn with_carbon_quotes(&self) -> Result<Self> {
+        let host = |url: &str| reqwest::Url::parse(url).ok()?.host_str().map(String::from);
+        if host(&self.inner.endpoint) != host(DEFAULT_ENDPOINT) {
+            return Ok(self.clone()); // the key was given for another host
+        }
+        self.with_carbon_quotes_at(crate::quotes::DEFAULT_QUOTES_ENDPOINT)
+    }
+
+    /// [`Carbium::with_carbon_quotes`] at another gRPC endpoint, which gets the client's key: https, or http on this
+    /// machine.
+    #[cfg(feature = "quotes")]
+    pub fn with_carbon_quotes_at(&self, endpoint: &str) -> Result<Self> {
+        Ok(Self {
+            quotes: Some(crate::quotes::Quotes::new(endpoint)?),
+            ..self.clone()
         })
     }
 
@@ -459,8 +502,8 @@ impl Carbium {
     /// The same client with another retry policy (None sends each call once), sharing its connections and ids.
     pub fn with_retry(&self, retry: Option<RetryOptions>) -> Self {
         Self {
-            inner: self.inner.clone(),
             retry,
+            ..self.clone()
         }
     }
 
@@ -711,20 +754,33 @@ impl Carbium {
 
     async fn attempt(
         &self,
+        #[cfg_attr(not(feature = "quotes"), expect(unused_variables))] method: &str,
         body: &str,
-    ) -> std::result::Result<(u16, HeaderMap, String), reqwest::Error> {
-        let mut req = self
+    ) -> std::result::Result<(u16, HeaderMap, String), NoAnswer> {
+        let mut headers = HeaderMap::new();
+        headers.insert("solana-client", HeaderValue::from_static(CLIENT_HEADER));
+        if let Some(k) = &self.inner.key_header {
+            headers.insert("x-api-key", k.clone());
+        }
+        #[cfg(feature = "quotes")]
+        if let Some(quotes) = &self.quotes
+            && matches!(method, "quote" | "swap" | "prices" | "health")
+            && let Some(answer) = quotes
+                .attempt(body, headers.clone(), self.inner.timeout)
+                .await
+        {
+            return answer;
+        }
+        let res = self
             .inner
             .http
             .post(&self.inner.endpoint)
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string())
-            .header("solana-client", CLIENT_HEADER)
-            .timeout(self.inner.timeout);
-        if let Some(k) = &self.inner.key_header {
-            req = req.header("x-api-key", k.clone());
-        }
-        let res = req.send().await?;
+            .headers(headers)
+            .timeout(self.inner.timeout)
+            .send()
+            .await?;
         let (status, headers) = (res.status().as_u16(), res.headers().clone());
         Ok((status, headers, res.text().await?))
     }
@@ -751,7 +807,7 @@ impl Carbium {
         }
         loop {
             attempt += 1;
-            let (status, headers, text) = match self.attempt(&body).await {
+            let (status, headers, text) = match self.attempt(method, &body).await {
                 Ok(answer) => answer,
                 Err(e) => {
                     // a network error or a timeout, with no answer: 4 attempts for a read (skill.md)
@@ -764,18 +820,18 @@ impl Carbium {
                         min_context_slot: None,
                     });
                     let Some(ms) = self.wait_ms(plan, attempt, None) else {
-                        let message = if e.is_timeout() {
+                        let message = if e.timed_out {
                             format!(
                                 "the request timed out after {} ms",
                                 self.inner.timeout.as_millis()
                             )
                         } else {
-                            e.to_string()
+                            e.cause.to_string()
                         };
                         return Err(Error::new(ErrorKind::Transport, message)
                             .with_method(method)
                             .with_retryable(plan.is_some())
-                            .with_cause(&e));
+                            .with_cause(&*e.cause));
                     };
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                     continue;

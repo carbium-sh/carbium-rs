@@ -13,6 +13,10 @@ mod error;
 #[path = "gen.rs"]
 mod generated;
 mod http;
+#[cfg(feature = "quotes")]
+mod quotes;
+#[cfg(feature = "quotes")]
+mod quotes_pb;
 mod retry;
 #[cfg(feature = "stream")]
 pub mod stream;

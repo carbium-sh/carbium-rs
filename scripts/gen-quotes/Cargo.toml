@@ -1,0 +1,12 @@
+[package]
+name = "gen-quotes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+protoc-bin-vendored = "3.3.0"
+tonic-prost-build = "0.14.11"
+
+# Its own workspace: nothing here reaches the crate or its Cargo.lock.
+[workspace]
