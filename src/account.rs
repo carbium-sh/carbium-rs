@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value, json};
 
 use crate::error::{Error, ErrorKind, Result, Secret};
-use crate::http::{Call, base_url, http_json, path_and_query, segment, sensitive};
+use crate::http::{Call, HttpAnswer, base_url, http_json, path_and_query, segment, sensitive};
 use crate::transport::{http_client, is_key};
 
 /// A plane a service key may reach.
@@ -505,6 +505,135 @@ pub struct KeyAllowlist {
     pub ip_allow: Vec<String>,
 }
 
+/// The questions of the partner form at carbium.sh/partners, as served.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerQuestions {
+    pub version: u64,
+    /// Asked of everybody: the request's own fields.
+    pub common: Vec<PartnerField>,
+    pub kinds: Vec<PartnerKind>,
+}
+
+/// One kind of partner and what is asked of it alone: the request's `details`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerKind {
+    pub id: String,
+    pub name: String,
+    pub heading: String,
+    pub fields: Vec<PartnerField>,
+}
+
+/// One question; its answer goes under `id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerField {
+    pub id: String,
+    pub label: String,
+    /// short, long, email, url (https), one (a choice), many (choices), address, addresses, date (YYYY-MM-DD), amount or
+    /// a later type.
+    #[serde(rename = "type")]
+    pub field_type: String,
+    pub required: bool,
+    /// The kinds that may leave it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional_for: Vec<String>,
+    /// Least characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<u64>,
+    /// Most characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<PartnerWhen>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<PartnerChoice>,
+    /// The choice that goes with no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<String>,
+    /// Asked after the kind's own questions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last: bool,
+}
+
+/// The question is asked only while the earlier answer `field` is one of `is`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerWhen {
+    pub field: String,
+    pub is: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerChoice {
+    pub id: String,
+    pub label: String,
+}
+
+/// What [`Partners::request`] sends: the answers to the questions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerRequest {
+    /// A UUID you make: the same id sent again answers as the first time and makes no second request.
+    pub id: String,
+    /// The id of one of the kinds.
+    pub kind: String,
+    pub name: String,
+    pub email: String,
+    pub company: String,
+    pub message: String,
+    /// Required for most kinds: the question's `optional_for` names the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// The answers to the kind's own fields, by their id: a text, or a list of texts for many and addresses.
+    #[serde(default)]
+    pub details: Map<String, Value>,
+    /// What sent it, up to 40 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl PartnerRequest {
+    /// The fields every kind needs; set the others on the result.
+    pub fn new(
+        id: impl Into<String>,
+        kind: impl Into<String>,
+        name: impl Into<String>,
+        email: impl Into<String>,
+        company: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.into(),
+            email: email.into(),
+            company: company.into(),
+            message: message.into(),
+            website: None,
+            handle: None,
+            details: Map::new(),
+            source: None,
+        }
+    }
+}
+
+/// The request is stored and goes to Carbium.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartnerAccepted {
+    pub id: String,
+    /// Names the request to support.
+    pub reference: String,
+    pub kind: String,
+}
+
 /// The limits stored on a key after set_limits (not enforced: the doors apply the account's plan caps); None is the
 /// plan's own number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -565,6 +694,35 @@ impl fmt::Debug for AccountOptions {
             .field("timeout", &self.timeout)
             .finish()
     }
+}
+
+/// An answer of the account API as its typed shape, or as the error it says.
+fn read<T: DeserializeOwned>(a: &HttpAnswer, name: &str) -> Result<T> {
+    if a.status >= 400 {
+        let hint = a.retry_after_ms();
+        return Err(a
+            .error(ErrorKind::Account, name, "error", &["message"])
+            .with_retryable(a.status == 503 || a.status == 429 && hint.is_some())
+            .with_retry_after(hint)
+            .with_request_id(a.request_id()));
+    }
+    a.read(ErrorKind::Account, name)
+}
+
+/// GET /v1/partners with no key: [`Partners::questions`] for a caller without an account. `base` is
+/// `https://carbium.sh`.
+pub async fn partner_questions(base: &str) -> Result<PartnerQuestions> {
+    let name = "partners.questions";
+    let url = format!("{}/v1/partners", base_url(base)?);
+    let call = Call {
+        kind: ErrorKind::Account,
+        name,
+        timeout: Duration::from_secs(30),
+    };
+    read(
+        &http_json(&http_client()?, Method::GET, &url, &[], None, call).await?,
+        name,
+    )
 }
 
 /// The account API client.
@@ -630,15 +788,7 @@ impl CarbiumAccount {
             },
         )
         .await?;
-        if a.status >= 400 {
-            let hint = a.retry_after_ms();
-            return Err(a
-                .error(ErrorKind::Account, name, "error", &["message"])
-                .with_retryable(a.status == 503 || a.status == 429 && hint.is_some())
-                .with_retry_after(hint)
-                .with_request_id(a.request_id()));
-        }
-        a.read(ErrorKind::Account, name)
+        read(&a, name)
     }
 
     fn path(&self, path: &str, pairs: &[(&str, Option<String>)]) -> Result<String> {
@@ -668,6 +818,11 @@ impl CarbiumAccount {
     /// Modules: modules:write.
     pub fn modules(&self) -> ModulesApi<'_> {
         ModulesApi(self)
+    }
+
+    /// Partner requests: any account key.
+    pub fn partners(&self) -> Partners<'_> {
+        Partners(self)
     }
 
     /// GET /v1/api-key: this account API key's own record (`self()` in the TypeScript SDK).
@@ -1093,6 +1248,36 @@ impl ModulesApi<'_> {
                 Method::POST,
                 &format!("/v1/modules/{}", segment(module)),
                 Some(body),
+                None,
+            )
+            .await
+    }
+}
+
+pub struct Partners<'a>(&'a CarbiumAccount);
+
+impl Partners<'_> {
+    /// GET /v1/partners: what the partner form asks, of everybody and of each kind of partner.
+    pub async fn questions(&self) -> Result<PartnerQuestions> {
+        self.0
+            .call(
+                "partners.questions",
+                Method::GET,
+                "/v1/partners",
+                None,
+                None,
+            )
+            .await
+    }
+    /// POST /v1/partners: one request to Carbium in your name, five a day per account. A 400 names the first wrong answer:
+    /// `code`, `field` and `reason` in the error's `data()`.
+    pub async fn request(&self, request: &PartnerRequest) -> Result<PartnerAccepted> {
+        self.0
+            .call(
+                "partners.request",
+                Method::POST,
+                "/v1/partners",
+                Some(json!(request)),
                 None,
             )
             .await

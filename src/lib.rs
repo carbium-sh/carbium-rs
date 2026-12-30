@@ -24,7 +24,7 @@ pub mod webhooks;
 #[cfg(feature = "ws")]
 pub mod ws;
 
-pub use account::CarbiumAccount;
+pub use account::{CarbiumAccount, partner_questions};
 pub use dca::CarbiumDca;
 pub use error::{Cause, Code, Error, ErrorKind, Result, Secret, redact};
 pub use generated::*;
