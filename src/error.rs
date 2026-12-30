@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 pub enum ErrorKind {
     /// 401 or 403: the key is unknown, suspended, revoked, lacks the plane or module, or the address is not allowed.
     Auth,
-    /// 402: credits exhausted. Waiting never helps.
+    /// 402: the credits are used up, or, with the reason `FREE_QUOTES_SPENT`, the free quote plan's quotes of this month.
+    /// Sending again does not help.
     Credits,
     /// 429: a rate, slot or load refusal, or credits still loading. Waiting helps.
     RateLimit,

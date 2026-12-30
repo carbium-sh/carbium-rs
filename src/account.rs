@@ -406,6 +406,23 @@ pub struct QuoteUsageDetail {
     pub unknown: Vec<QuoteUsageGap>,
     /// In the service's order. Two lines can be alike: each key rotated or deleted since keeps its own.
     pub lines: Vec<QuoteUsageDetailLine>,
+    /// This month's quotes against the quote plan's number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month: Option<QuoteUsageMonth>,
+}
+
+/// The quote and prices calls of this calendar month (UTC) of all keys together; swap calls are not counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuoteUsageMonth {
+    pub used: u64,
+    /// The plan's number for a month; None when it has none.
+    pub limit: Option<u64>,
+    /// Bought quotes that are left: used after the plan's number, kept from month to month.
+    pub added_left: u64,
+    pub resets_at: String,
+    /// The day the number begins to count; None once it does.
+    pub applies_from: Option<String>,
 }
 
 /// One kind of quote, swap, prices or health call; with `group: Some("key".into())` of one day and one service key.

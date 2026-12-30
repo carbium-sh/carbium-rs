@@ -119,6 +119,49 @@ async fn case_03_a_402_credits_exhausted_is_sent_once_even_with_retry_after() {
     );
 }
 
+/// The free quote plan's month is used up: a 402 with a reason of its own, sent once. A paid plan's is a 429, waited for.
+#[tokio::test]
+async fn the_months_quotes_used_up_stops_the_free_plan_and_slows_a_paid_one() {
+    let ask = QuoteParams::new("a", "b", QuoteParamsAmountIn::Text("1".into()), 50);
+    let free = Planted::start(steps(vec![rpc_err(
+        402,
+        -32002,
+        "this month's quotes of the free plan are used up",
+        Some(json!({ "reason": "FREE_QUOTES_SPENT" })),
+    )]))
+    .await;
+    let e = client(&free, Some(no_jitter()))
+        .quote(&ask)
+        .await
+        .unwrap_err();
+    assert_eq!(free.count(), 1, "the client sent the call again");
+    assert_eq!(
+        (e.kind(), e.reason(), e.is_retryable()),
+        (ErrorKind::Credits, Some("FREE_QUOTES_SPENT"), false)
+    );
+    let paid = Planted::start(steps(vec![
+        rpc_err(
+            429,
+            -32005,
+            "this month's quotes of your plan are used up",
+            Some(json!({ "reason": "QUOTES_SPENT" })),
+        )
+        .header("retry-after-ms", "600"),
+        rpc_err(200, -32051, "no route", None),
+    ]))
+    .await;
+    let e = client(&paid, Some(no_jitter()))
+        .quote(&ask)
+        .await
+        .unwrap_err();
+    assert_eq!((paid.count(), e.kind()), (2, ErrorKind::Route));
+    assert!(
+        (600..1200).contains(&paid.gap_ms(0)),
+        "waited {} ms",
+        paid.gap_ms(0)
+    );
+}
+
 #[tokio::test]
 async fn case_04_a_200_preflight_failure_is_a_node_error_and_is_not_retried() {
     let s = Planted::start(steps(vec![
