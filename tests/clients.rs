@@ -584,7 +584,8 @@ async fn the_quote_usage_in_detail_names_the_day_the_key_and_why_calls_failed() 
     let line = |key_id: Value| json!({ "method": "quote", "upstream": "cquote", "calls": 40, "failed": 19, "refused": null, "failed_by": { "lamports_short": 19 }, "refused_by": {}, "credits_charged": 0, "resp_bytes": 9, "p50_ms": 4.1, "p99_ms": 9, "utc_day": "2026-12-26", "key_id": key_id });
     let older = json!({ "hours_span": 1, "hours_known": 1, "unknown": [], "lines": [{ "method": "quote", "upstream": "", "calls": 0, "failed": 0, "refused": 3, "credits_charged": 0, "p50_ms": null, "p99_ms": null }] });
     let s = Planted::start(vec![
-        Reply::json(200, json!({ "hours_span": 24, "hours_known": 24, "unknown": [], "lines": [line(json!(609)), line(Value::Null), line(Value::Null)], "peak": null, "plan": null })).into(),
+        Reply::json(200, json!({ "hours_span": 24, "hours_known": 24, "unknown": [], "lines": [line(json!(609)), line(Value::Null), line(Value::Null)], "peak": null, "plan": null,
+            "month": { "used": 41, "limit": 1300000, "added_left": 0, "resets_at": "2027-02-01T00:00:00Z", "applies_from": null } })).into(),
         Reply::json(200, older).into(),
     ])
     .await;
@@ -604,14 +605,18 @@ async fn the_quote_usage_in_detail_names_the_day_the_key_and_why_calls_failed() 
     assert_eq!(keys, [Some(609), None, None]); // two keys rotated since: two lines alike, both stay
     assert_eq!(u.lines[2].utc_day.as_deref(), Some("2026-12-26"));
     assert_eq!(u.lines[0].failed_by["lamports_short"].as_u64(), Some(19));
-    // an answer from before the three fields, and no group asked
+    let month = u.month.unwrap();
+    assert_eq!((month.used, month.limit), (41, Some(1300000)));
+    assert_eq!((month.added_left, month.applies_from), (0, None));
+    assert_eq!(month.resets_at, "2027-02-01T00:00:00Z");
+    // an answer from before these fields, and no group asked
     let old = a
         .usage()
         .quote_detail(&UsageQuery::default())
         .await
         .unwrap();
     let l = &old.lines[0];
-    assert!(l.failed_by.is_empty() && l.refused_by.is_empty());
+    assert!(l.failed_by.is_empty() && l.refused_by.is_empty() && old.month.is_none());
     assert_eq!((l.key_id, l.utc_day.as_deref()), (None, None));
     let paths: Vec<_> = s.seen().iter().map(|r| r.path.clone()).collect();
     assert_eq!(

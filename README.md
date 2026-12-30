@@ -12,7 +12,10 @@ services do not serve is not here.
 ```sh
 cargo add carbium
 cargo add tokio --features macros,rt-multi-thread
+cargo add serde_json
 ```
+Every Rust example here is a whole program: copy it into `src/main.rs`. One that needs more names its `cargo add` line.
+
 Carbon Stream, WebSocket subscriptions and webhook checks are features: `cargo add carbium --features stream,ws,webhooks`.
 To update: `cargo update -p carbium`; each version's notes are at https://github.com/carbium-sh/carbium-rs/releases.
 
@@ -50,32 +53,41 @@ async fn main() -> Result<(), carbium::Error> {
 ## RPC, DAS and the quote plane
 
 ```rust,no_run
-# async fn run(client: carbium::Carbium, a: String, b: String, mint: String, owner: String) -> carbium::Result<()> {
-use carbium::{AccountInfoConfig, Encoding, GetAssetParams, GetAssetsByOwnerParams, JsonRpcCall, Value};
-use serde_json::json; // serde_json = "1" in your Cargo.toml
+use carbium::{AccountInfoConfig, Carbium, ClientOptions, Encoding, GetAssetParams, GetAssetsByOwnerParams, JsonRpcCall};
+use serde_json::json;
 
-// Standard Solana methods and the fee extras take positional params, as on the wire.
-let balance = client.get_balance("So11111111111111111111111111111111111111112", None).await?;
-// Params and config structs are built with new(), taking only the required fields; set the optional ones after.
-let mut config = AccountInfoConfig::new();
-config.encoding = Some(Encoding::Base64);
-let accounts = client.get_multiple_accounts(&[a, b], Some(&config)).await?.value;
+const WALLET: &str = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
-// DAS methods take one params struct in Helius field names.
-let asset = client.get_asset(&GetAssetParams::new(mint)).await?;
-let mut by_owner = GetAssetsByOwnerParams::new(owner);
-by_owner.limit = Some(1000);
-let page = client.get_assets_by_owner(&by_owner).await?;
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let client = Carbium::new(ClientOptions { api_key: std::env::var("CARBIUM_KEY").ok(), ..Default::default() })?;
 
-// Any served method by name, read as any serde type.
-let slot: u64 = client.call("getSlot", Some(json!([{ "commitment": "confirmed" }]))).await?;
+    // Standard Solana methods and the fee extras take positional params, as on the wire.
+    let balance = client.get_balance(WALLET, None).await?;
+    // Build params and config structs with new(), which takes the required fields; set the optional ones after.
+    let mut config = AccountInfoConfig::new();
+    config.encoding = Some(Encoding::Base64);
+    let accounts = client.get_multiple_accounts(&[WALLET.into(), USDC.into()], Some(&config)).await?;
+    println!("{} lamports, {} accounts", balance.value, accounts.value.len());
 
-// A JSON-RPC batch (1 to 100 calls; at most two permit methods, one simulateTransaction or preflighted sendTransaction
-// and two getBlock calls; DAS only with DAS; scans, getTokenLargestAccounts among them, getSupply, getLargestAccounts, the
-// fee extras, getTransactionsForAddress and the quote plane never batch).
-let answers = client.batch(&[JsonRpcCall::new("getSlot", None), JsonRpcCall::new("getHealth", None)]).await?;
-# Ok(())
-# }
+    // DAS methods take one params struct in Helius field names.
+    let asset = client.get_asset(&GetAssetParams::new(USDC)).await?;
+    let mut by_owner = GetAssetsByOwnerParams::new(WALLET);
+    by_owner.limit = Some(10);
+    let page = client.get_assets_by_owner(&by_owner).await?;
+    println!("{} and {} assets", asset.id, page.items.len());
+
+    // Any served method by name, read as any serde type.
+    let slot: u64 = client.call("getSlot", Some(json!([{ "commitment": "confirmed" }]))).await?;
+    println!("slot {slot}");
+
+    // A JSON-RPC batch of 1 to 100 calls; what cannot batch is under "Limits" below.
+    for answer in client.batch(&[JsonRpcCall::new("getSlot", None), JsonRpcCall::new("getHealth", None)]).await? {
+        println!("{}", answer?);
+    }
+    Ok(())
+}
 ```
 
 A result number is a `serde_json::Number`: an integer stays exact (read it with `as_u64`), a fraction stays a
@@ -90,37 +102,54 @@ before running one in a loop.
 With a key, the quote plane needs the account's quote module (free plan) and the quote scope on the key. With no key
 it answers at the limit above.
 
-```rust,no_run
-# async fn run(client: carbium::Carbium, sol: String, usdc: String, wallet: String) -> carbium::Result<()> {
-use carbium::{QuoteParams, QuoteParamsAmountIn, SwapParams};
+From 1 January 2027 every quote plan has a number of quotes a month (https://carbium.sh/pricing.md). Past it, `quote`
+and `prices` on the free plan answer 402 with the reason `FREE_QUOTES_SPENT` until the 1st of the next month, 00:00
+UTC, or until you take a paid quote plan. On a paid plan they go on at up to 10 a second, once the quotes you added are
+used too, and above that answer 429 `QUOTES_SPENT`. The account client's `usage().quote_detail` says in `month` how
+many are used.
 
-let quote = client.quote(&QuoteParams::new(sol, usdc, QuoteParamsAmountIn::Text("100000000".into()), 50)).await?;
-let swap = client.swap(&SwapParams::new(quote.quote_id, wallet)).await?;
-// swap.transaction is one unsigned v0 transaction, base64; your wallet is its only signer.
-# let signed_base64 = swap.transaction;
-let mut send = carbium::SendTransactionConfig::new();
-send.encoding = Some(carbium::BinaryEncoding::Base64);
-send.skip_preflight = Some(true);
-let signature = client.send_transaction(&signed_base64, Some(&send)).await?;
-# Ok(())
-# }
+```rust,no_run
+use carbium::{Carbium, ClientOptions, QuoteParams, QuoteParamsAmountIn, SwapParams};
+
+const SOL: &str = "So11111111111111111111111111111111111111112";
+const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const WALLET: &str = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"; // your public key
+
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let client = Carbium::new(ClientOptions { api_key: std::env::var("CARBIUM_KEY").ok(), ..Default::default() })?;
+    // 0.01 SOL in lamports, 50 basis points of slippage
+    let ask = QuoteParams::new(SOL, USDC, QuoteParamsAmountIn::Text("10000000".into()), 50);
+    let quote = client.quote(&ask).await?;
+    println!("out {} at least {}", quote.dest_amount_out, quote.min_amount_out);
+    let swap = client.swap(&SwapParams::new(quote.quote_id, WALLET)).await?;
+    // One unsigned v0 transaction, base64; your wallet is its only signer.
+    println!("{}\nvalid until block height {}", swap.transaction, swap.last_valid_block_height);
+    Ok(())
+}
 ```
 
 A quote also takes an account cap (the transaction loads, or the router instruction lists, at most this many) and your own integrator fee:
 
 ```rust,no_run
-# async fn run(client: carbium::Carbium, sol: String, usdc: String, treasury: String) -> carbium::Result<()> {
-use carbium::{QuoteParams, QuoteParamsAmountIn, QuoteParamsIntegratorFeeBps};
+use carbium::{Carbium, ClientOptions, QuoteParams, QuoteParamsAmountIn, QuoteParamsIntegratorFeeBps};
 
-let mut ask = QuoteParams::new(sol, usdc, QuoteParamsAmountIn::Text("100000000".into()), 50);
-ask.max_accounts = Some(32);
-ask.integrator_fee_bps = Some(QuoteParamsIntegratorFeeBps::Number(25));
-ask.integrator_fee_account = Some(treasury);
-let capped = client.quote(&ask).await?;
-// capped.integrator_fee is { amount, fee_bps, mint, account }; dest_amount_out and min_amount_out are what the
-// trader receives after it.
-# Ok(())
-# }
+const SOL: &str = "So11111111111111111111111111111111111111112";
+const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const TREASURY: &str = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"; // the wallet your fee goes to
+
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let client = Carbium::new(ClientOptions { api_key: std::env::var("CARBIUM_KEY").ok(), ..Default::default() })?;
+    let mut ask = QuoteParams::new(SOL, USDC, QuoteParamsAmountIn::Text("100000000".into()), 50);
+    ask.max_accounts = Some(32);
+    ask.integrator_fee_bps = Some(QuoteParamsIntegratorFeeBps::Number(25));
+    ask.integrator_fee_account = Some(TREASURY.into());
+    let quote = client.quote(&ask).await?;
+    // dest_amount_out and min_amount_out are what the trader receives after the fee.
+    println!("out {} fee {:?}", quote.dest_amount_out, quote.integrator_fee);
+    Ok(())
+}
 ```
 
 The fee is taken in the token `integrator_fee.mint` names. A SOL fee goes to that wallet itself, a token fee to its
@@ -130,6 +159,11 @@ it.
 
 A quote with no route under `max_accounts` answers `-32055` (`ErrorKind::Route`): change the ask, a retry gives the same
 answer.
+
+Carbium's router fee depends on the pair: 0 between USDC and USDT and when SOL or USDC buys SPDR
+(`SPDRqi64yCd5seujmhHs6sdzCkkS5BqgJ4BN3arDDWA`), 0.02% between SOL and USDC and between any other two of USDC, USDT,
+PYUSD, USDG, USD1 and USDS, 0.05% for every other pair. `platform_fee` in the quote names it, and is `None` when no fee
+is taken: also on a very small amount, and for some Token-2022 tokens.
 
 Name the wallet that will sign in `ask.user_pubkey`: a wallet on Carbium's fee list is quoted with no router fee
 (`fee_skipped` is `Some(FeeSkipped::Waived)` and `platform_fee` is `None`) unless you ask an integrator fee.
@@ -160,11 +194,38 @@ https://carbium.sh/skill/quote.md. Two refusals of its own: `fee_payer_short`, t
 `payer_max_lamports` and a wallet's rent minimum (fund it), or is no plain wallet; and `gasless_out_short`, the user
 would keep some SOL but less than that minimum: on a swap from SOL, sell all of it or leave the minimum.
 
-Decode `swap.transaction` from base64, sign it with your own wallet (for example as a `VersionedTransaction` from
-solana-sdk), encode it as base64 again and pass it to `send_transaction` with `encoding: base64` and
-`skipPreflight: true`, as above. Then poll
-`get_signature_statuses` and resend the same bytes until the block height passes `swap.last_valid_block_height`. The
-crate never retries `send_transaction`. Quote again (never re-sign the old message) when the blockhash expires or when
+To sign a swap that only your wallet signs, after the check above: `swap.transaction` is base64 over the transaction's
+bytes in bincode 1 format. This program takes the string as its argument, signs with the Solana CLI keypair file that
+`WALLET` names and sends it:
+
+```sh
+cargo add solana-sdk@5 base64@0.23 bincode@1
+```
+
+```rust,ignore
+use base64::{Engine, engine::general_purpose::STANDARD};
+use carbium::{BinaryEncoding, Carbium, ClientOptions, SendTransactionConfig};
+use solana_sdk::{signer::keypair::read_keypair_file, transaction::VersionedTransaction};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let unsigned = std::env::args().nth(1).ok_or("usage: cargo run -- <swap.transaction>")?;
+    let wallet = read_keypair_file(std::env::var("WALLET")?)?; // your own wallet; the key stays in this program
+    let tx: VersionedTransaction = bincode::deserialize(&STANDARD.decode(unsigned)?)?;
+    let signed = VersionedTransaction::try_new(tx.message, &[&wallet])?;
+    let bytes = STANDARD.encode(bincode::serialize(&signed)?);
+
+    let client = Carbium::new(ClientOptions { api_key: std::env::var("CARBIUM_KEY").ok(), ..Default::default() })?;
+    let mut send = SendTransactionConfig::new();
+    send.encoding = Some(BinaryEncoding::Base64);
+    send.skip_preflight = Some(true);
+    println!("{}", client.send_transaction(&bytes, Some(&send)).await?);
+    Ok(())
+}
+```
+
+Then poll `get_signature_statuses` and resend the same bytes until the block height passes
+`swap.last_valid_block_height`. The crate never retries `send_transaction`. Quote again (never re-sign the old message) when the blockhash expires or when
 `swap` answers a route error that asks for a new quote (`-32095`, `-32074`, `-32081` to `-32083`, `-32096`, `-32093`).
 A `-32093` at HTTP 200 is final when its `error.data.code` is `lamports_short`, `payer_absent`, `payer_not_system` or a
 `token_*` code (the wallet cannot pay), and with `fee_payer` also `gasless_unsupported`, `gasless_not_to_sol` or a
@@ -193,7 +254,7 @@ to 4 s, plus up to 250 ms of jitter; a hint is never cut, and a hint over `max_h
 for: the error comes back at once with it in `retry_after_ms()`; at most 4 attempts unless the published row says
 otherwise; a 500, 502, 503 or 504 on a read is retried (a 504 once), except a 502 `response too large`, a 504 `upstream_slow` and the 503s that say
 no quote service stands behind the endpoint (`quote upstream not configured`, `swap upstream not configured`, `quote
-plane upstream not configured`). `sendTransaction`, 401, 402 (credits exhausted), 403, bad params
+plane upstream not configured`). `sendTransaction`, 401, 402 (credits, or the free plan's quotes of the month, used up), 403, bad params
 (apart from `getTransactionsForAddress`'s `-32602` "the walk read no history", which is retried unless it names a
 token filter: then check the address, the commitment and the pagination token), unknown methods and every answer marked `retryable: false` are never retried. In a batch, only the calls refused with
 `HISTORY_INDEX_UNAVAILABLE` or `das upstream timed out` are sent again, within the same attempt count, and none when the
@@ -205,28 +266,43 @@ URLs: an endpoint or URL that carries a key or a token is refused, in any spelli
 tab or line break. An http:// or ws:// endpoint is refused unless its host is loopback (localhost, 127.0.0.0/8 or
 [::1]), so a plain-http endpoint on a LAN host no longer works: use https or wss. The check reads the URL only: a proxy
 set in the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) is outside it, and the HTTP client sends even a
-loopback request through that proxy unless `NO_PROXY` names the host.
+loopback request through that proxy unless `NO_PROXY` names the host. WebSocket subscriptions and Carbon Stream do not
+use a proxy: they connect directly.
+
+Every JSON-RPC call over HTTP names this package and its version in the header `solana-client` (`rust/carbium@<version>`), so that we
+can count which versions are in use. It holds no key and nothing about your app.
 
 ## WebSocket subscriptions
 
-Turn on the `ws` feature. A tokio runtime must be running.
+Turn on the `ws` feature: `cargo add carbium --features ws`. A tokio runtime must be running.
 
 ```rust,no_run
-# #[cfg(feature = "ws")]
-# async fn run(client: carbium::Carbium, pubkey: String) -> carbium::Result<()> {
-use carbium::ws::{Carrier, SocketEvent};
-use serde_json::json; // serde_json = "1" in your Cargo.toml
+use carbium::{Carbium, ClientOptions, ws::{Carrier, SocketEvent}};
+use serde_json::json;
 
-let (socket, mut events) = client.socket(Carrier::default())?;
-let mut sub = socket.account_subscribe(&pubkey, Some(json!({ "commitment": "confirmed" })))?;
-sub.ready().await?;
-while let Some(notification) = sub.next().await {
-    let n = notification?;
-    println!("{} {}", n.context.slot, n.value.lamports);
+const WALLET: &str = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let client = Carbium::new(ClientOptions { api_key: std::env::var("CARBIUM_KEY").ok(), ..Default::default() })?;
+    let (socket, mut events) = client.socket(Carrier::default())?;
+    let mut sub = socket.account_subscribe(WALLET, Some(json!({ "commitment": "confirmed" })))?;
+    sub.ready().await?;
+    loop {
+        tokio::select! {
+            Some(note) = sub.next() => {
+                let note = note?;
+                println!("slot {} lamports {}", note.context.slot, note.value.lamports);
+            }
+            Some(event) = events.recv() => match event {
+                SocketEvent::Reseed { gap, .. } => println!("reconnected, gap {gap}: re-read what you may have missed"),
+                SocketEvent::Fatal(error) => return Err(error),
+                _ => {}
+            },
+            else => return Ok(()),
+        }
+    }
 }
-// events yields SocketEvent::Reseed { gap, .. } after every reconnect: re-read what you may have missed.
-# Ok(())
-# }
 ```
 
 All nine served subscriptions have a method (`account_subscribe`, `program_subscribe`, `logs_subscribe`,
@@ -250,29 +326,29 @@ The key travels in the `x-api-key` handshake header by default (`Carrier::Header
 
 ## Carbon Stream (Yellowstone gRPC)
 
-Turn on the `stream` feature. The key needs the grpc scope and a plan with streams (DEV and above).
+Turn on the `stream` feature: `cargo add carbium --features stream`. The key needs the grpc scope and a plan with streams (DEV and above).
 
 ```rust,no_run
-# #[cfg(feature = "stream")]
-# async fn run() -> Result<(), Box<dyn std::error::Error>> {
-use carbium::stream::{CarbiumStream, ReconnectOptions, StreamEvent, StreamFilters, StreamOptions};
 use carbium::stream::proto::SubscribeRequestFilterSlots;
+use carbium::stream::{CarbiumStream, ReconnectOptions, StreamEvent, StreamFilters, StreamOptions};
 
-let stream = CarbiumStream::connect(StreamOptions::new(std::env::var("CARBIUM_KEY")?)).await?;
-println!("slot {}", stream.get_slot(None).await?.slot);
-let mut filters = StreamFilters::default();
-filters.slots.insert("s".into(), SubscribeRequestFilterSlots::default());
-let mut live = stream.subscribe_with_reconnect(&filters, ReconnectOptions::default())?;
-while let Some(event) = live.next().await {
-    match event {
-        StreamEvent::Update(update) => println!("{:?}", update.update_oneof),
-        StreamEvent::Reseed { .. } => { /* re-read over RPC what you may have missed */ }
-        StreamEvent::Stopped(error) => break, // a key, plan or request refusal: fix it, do not retry
-        _ => {}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let stream = CarbiumStream::connect(StreamOptions::new(std::env::var("CARBIUM_KEY")?)).await?;
+    println!("slot {}", stream.get_slot(None).await?.slot);
+    let mut filters = StreamFilters::default();
+    filters.slots.insert("s".into(), SubscribeRequestFilterSlots::default());
+    let mut live = stream.subscribe_with_reconnect(&filters, ReconnectOptions::default())?;
+    while let Some(event) = live.next().await {
+        match event {
+            StreamEvent::Update(update) => println!("{:?}", update.update_oneof),
+            StreamEvent::Reseed { .. } => println!("re-read over RPC what you may have missed"),
+            StreamEvent::Stopped(Some(error)) => return Err(error.into()), // a refusal: fix it, do not retry
+            _ => {}
+        }
     }
+    Ok(())
 }
-# Ok(())
-# }
 ```
 
 The key travels as x-token metadata, never in the URL. `subscribe_with_reconnect` sends the whole filter set in the
@@ -301,18 +377,35 @@ vendored `protoc` (`protoc-bin-vendored`) at build time.
 
 ## Webhooks
 
-Turn on the `webhooks` feature: `cargo add carbium --features webhooks`.
+Turn on the `webhooks` feature. This example answers the deliveries with axum; put HTTPS in front of it.
+
+```sh
+cargo add carbium --features webhooks
+cargo add axum
+```
 
 ```rust,no_run
-# #[cfg(feature = "webhooks")]
-# fn run(raw_body: Vec<u8>, headers: std::collections::HashMap<String, String>) -> Result<(), Box<dyn std::error::Error>> {
-use carbium::webhooks::VerifyOptions;
+use axum::{Router, body::Bytes, http::{HeaderMap, StatusCode}, routing::post};
+use carbium::{verify_webhook, webhooks::VerifyOptions};
 
-// in your HTTPS handler, with the RAW body bytes (never a re-encoded JSON string)
-let secret = std::env::var("CARBIUM_WEBHOOK_SECRET")?;
-let events = carbium::verify_webhook(&raw_body, &headers, &secret, &VerifyOptions::default())?;
-# Ok(())
-# }
+// `body` is the raw body as it arrived: never check a re-encoded JSON string.
+async fn delivery(headers: HeaderMap, body: Bytes) -> StatusCode {
+    let secret = std::env::var("CARBIUM_WEBHOOK_SECRET").unwrap_or_default();
+    match verify_webhook(&body, &headers, &secret, &VerifyOptions::default()) {
+        Ok(events) => println!("{} events", events.len()),
+        Err(error) => {
+            println!("{error}");
+            return StatusCode::BAD_REQUEST;
+        }
+    }
+    StatusCode::OK
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+    axum::serve(listener, Router::new().route("/carbium", post(delivery))).await
+}
 ```
 
 Standard Webhooks: HMAC-SHA256 over `webhook-id.webhook-timestamp.body` with the secret's base64 after `whsec_`,
@@ -330,17 +423,24 @@ Retry-After in `retry_after_ms`, comes back retryable (back off, then retry); a 
 sign-up registration cap, does not.
 
 ```rust,no_run
-# async fn run(wallet: String) -> Result<(), Box<dyn std::error::Error>> {
-use carbium::CarbiumAccount;
-use carbium::account::{AccountOptions, CreateWebhookRequest};
+use carbium::{CarbiumAccount, account::{AccountOptions, CreateWebhookRequest}};
 
-let account = CarbiumAccount::new(AccountOptions::new(std::env::var("CARBIUM_ACCOUNT_KEY")?))?;
-let keys = account.keys().list().await?;
-let request = CreateWebhookRequest { key_id: keys[0].key_id, url: "https://hooks.example.com/carbium".into(), addresses: vec![wallet], ..Default::default() };
-let created = account.webhooks().create(&request).await?; // created.secret is shown once: store it
-let result = account.webhooks().test(created.webhook.webhook_id).await?; // read result.outcome
-# Ok(())
-# }
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let account = CarbiumAccount::new(AccountOptions::new(std::env::var("CARBIUM_ACCOUNT_KEY")?))?;
+    let keys = account.keys().list().await?;
+    let request = CreateWebhookRequest {
+        key_id: keys.first().ok_or("make a service key first")?.key_id,
+        url: "https://hooks.example.com/carbium".into(),
+        addresses: vec!["5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9".into()],
+        ..Default::default()
+    };
+    let created = account.webhooks().create(&request).await?;
+    println!("store this, it is shown once: {}", created.secret.expose());
+    let result = account.webhooks().test(created.webhook.webhook_id).await?;
+    println!("{:?}", result.outcome);
+    Ok(())
+}
 ```
 
 Groups: `keys()` (list, create, rotate, revoke, delete, rename, set_scope, set_caps, set_allowlist, set_limits),
@@ -354,30 +454,29 @@ prefix, and `expose()` gives the value. Payments, plan changes and making accoun
 ## DCA API
 
 ```rust,no_run
-# async fn run(owner: String, usdc: String, sol: String) -> carbium::Result<()> {
-use carbium::CarbiumDca;
-use carbium::dca::{DcaAmount, DcaFrequency, DcaInterval, DcaOpenRequest, DcaOptions, DcaQuoteRequest};
+use carbium::{CarbiumDca, dca::{DcaAmount, DcaFrequency, DcaInterval, DcaOpenRequest, DcaOptions}};
 
-let dca = CarbiumDca::new(DcaOptions::default())?;
-let quote = dca.quote(&DcaQuoteRequest { input_mint: usdc.clone(), output_mint: sol.clone(), amount: 1_000_000, ..Default::default() }).await?;
-let build = dca
-    .open(&DcaOpenRequest {
-        owner,
-        input_mint: usdc,
-        output_mint: sol,
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let dca = CarbiumDca::new(DcaOptions::default())?;
+    let request = DcaOpenRequest {
+        owner: "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9".into(), // the wallet that signs and pays
+        input_mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+        output_mint: "So11111111111111111111111111111111111111112".into(),
         cycles: 10,
-        amount: DcaAmount::PerCycle(1_000_000),
+        amount: DcaAmount::PerCycle(1_000_000), // 1 USDC a day
         interval: DcaInterval::Frequency(DcaFrequency::Daily),
         max_slippage_bps: None,
         start_at: None,
         index: None,
         min_out_e6: None,
         max_price: None,
-    })
-    .await?;
-// build.build.txn_base64 is unsigned: sign it with the owner's wallet, then send it yourself or relay it with dca.send
-# Ok(())
-# }
+    };
+    let opened = dca.open(&request).await?;
+    // Unsigned: the owner's wallet signs it, then you send it yourself or relay it with dca.send.
+    println!("{}", opened.build.txn_base64);
+    Ok(())
+}
 ```
 
 Reads: `quote`, `positions`, `history`, `position`, `health`. Builders: `open`, `update`, `withdraw`, `close`. `send`
@@ -393,17 +492,21 @@ before the owner signs, with `keeperOf` in the DCA guide's [check.mjs](https://c
 ## Token API
 
 ```rust,no_run
-# async fn run(mints: Vec<String>, mint: String) -> carbium::Result<()> {
-use carbium::CarbiumTokens;
-use carbium::tokens::{TokenSearchOptions, TokensOptions};
+use carbium::{CarbiumTokens, tokens::{TokenSearchOptions, TokensOptions}};
 
-let tokens = CarbiumTokens::new(TokensOptions::default())?;
-let sol = tokens.lookup("So11111111111111111111111111111111111111112").await?; // None when unknown
-let top = tokens.search("", &TokenSearchOptions { limit: Some(20), ..Default::default() }).await?;
-let batch = tokens.batch(&mints).await?; // up to 500; batch.unknown is queued for enrichment
-let src = tokens.image_url(&mint);
-# Ok(())
-# }
+const SOL: &str = "So11111111111111111111111111111111111111112";
+
+#[tokio::main]
+async fn main() -> carbium::Result<()> {
+    let tokens = CarbiumTokens::new(TokensOptions::default())?;
+    if let Some(sol) = tokens.lookup(SOL).await? {
+        println!("{} {}", sol.symbol, tokens.image_url(SOL));
+    }
+    let top = tokens.search("", &TokenSearchOptions { limit: Some(20), ..Default::default() }).await?;
+    let batch = tokens.batch(&[SOL.into()]).await?; // up to 500; batch.unknown is queued for enrichment
+    println!("{} found, {} unknown", top.items.len(), batch.unknown.len());
+    Ok(())
+}
 ```
 
 Keyless, 300 requests a minute per client. These four are the token API's public routes; a lookup of a mint not indexed
@@ -414,7 +517,9 @@ yet is `None`. A token's `symbol` and `name` are `''` until the mint is resolved
 The default build is the JSON-RPC client and the account, DCA and token clients on reqwest (rustls with
 the platform's certificate roots, HTTP/2, the system proxy), serde, serde_json, serde_path_to_error, thiserror and
 tokio's timer. `webhooks` adds hmac, sha2 and base64; `ws` adds tokio-tungstenite and futures-util; `stream` adds the Yellowstone gRPC client (see Carbon Stream). `native-tls` uses
-the system's TLS library instead of rustls: `default-features = false, features = ["native-tls"]`.
+the system's TLS library instead of rustls: `default-features = false, features = ["native-tls"]`. On Linux that needs
+the OpenSSL headers and pkg-config to build (Debian and Ubuntu: `apt install libssl-dev pkg-config`). Carbon Stream
+always uses rustls.
 
 ## How answers are read
 
