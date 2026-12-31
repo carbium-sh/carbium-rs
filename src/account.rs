@@ -270,6 +270,14 @@ pub struct Account {
     pub extra: Map<String, Value>,
 }
 
+impl Account {
+    /// The language of the account's emails and dashboard, for example es, as `extra` holds it. None when none is chosen.
+    /// It is changed on the dashboard.
+    pub fn lang(&self) -> Option<&str> {
+        self.extra.get("lang")?.as_str()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Balance {
     pub granted: Number,
@@ -591,6 +599,19 @@ pub struct PartnerRequest {
     pub website: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
+    /// "yes" asks for a sponsored plan; the three answers below then go with it. The choices are in
+    /// [`Partners::questions`] and may change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sponsor: Option<String>,
+    /// Which plan, for example "dev".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sponsor_plan: Option<String>,
+    /// For how many months, as a text, for example "2".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sponsor_months: Option<String>,
+    /// What you would use it for, up to 300 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sponsor_use: Option<String>,
     /// The answers to the kind's own fields, by their id: a text, or a list of texts for many and addresses.
     #[serde(default)]
     pub details: Map<String, Value>,
@@ -618,6 +639,10 @@ impl PartnerRequest {
             message: message.into(),
             website: None,
             handle: None,
+            sponsor: None,
+            sponsor_plan: None,
+            sponsor_months: None,
+            sponsor_use: None,
             details: Map::new(),
             source: None,
         }
@@ -1110,7 +1135,7 @@ impl Usage<'_> {
             .call("usage.perKey", Method::GET, "/v1/keys/usage", None, None)
             .await
     }
-    /// GET /v1/keys/load: current requests per second per key.
+    /// GET /v1/keys/load: calls a second over 20 s, up to 6 s ago, for each live key.
     pub async fn load(&self) -> Result<Vec<KeyLoad>> {
         self.0
             .call("usage.load", Method::GET, "/v1/keys/load", None, None)

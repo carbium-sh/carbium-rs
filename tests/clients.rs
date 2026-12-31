@@ -770,6 +770,64 @@ async fn a_partner_request_goes_out_once_as_given_and_a_400_names_the_field() {
 }
 
 #[tokio::test]
+async fn a_partner_request_asks_for_a_sponsored_plan() {
+    let mut r = partner_request();
+    let mut want = json!(r);
+    r.sponsor = Some("yes".into());
+    r.sponsor_plan = Some("dev".into());
+    r.sponsor_months = Some("3".into());
+    r.sponsor_use = Some("Quotes in our app".into());
+    let s = Planted::start(vec![
+        Reply::json(
+            202,
+            json!({ "id": r.id, "reference": "6f1c1b7e", "kind": "amm" }),
+        )
+        .into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    a.partners().request(&r).await.unwrap();
+    for (k, v) in [
+        ("sponsor", "yes"),
+        ("sponsor_plan", "dev"),
+        ("sponsor_months", "3"),
+        ("sponsor_use", "Quotes in our app"),
+    ] {
+        assert!(want.get(k).is_none(), "{k} goes out unasked");
+        want[k] = json!(v);
+    }
+    assert_eq!(s.seen()[0].json(), want);
+}
+
+#[tokio::test]
+async fn the_account_names_its_language_or_none() {
+    let record = json!({ "account_id": 1, "email": null, "wallet": null, "status": "active", "created_at": "2027-01-01T00:00:00Z", "tier": "dev" });
+    let with = |lang: Value| {
+        let mut r = record.clone();
+        r["lang"] = lang;
+        Reply::json(200, r).into()
+    };
+    let s = Planted::start(vec![
+        with(json!("es")),
+        with(Value::Null),
+        Reply::json(200, record.clone()).into(),
+    ])
+    .await;
+    let a = CarbiumAccount::new(AccountOptions {
+        base_url: s.url.clone(),
+        ..AccountOptions::new(account_key())
+    })
+    .unwrap();
+    for want in [Some("es"), None, None] {
+        assert_eq!(a.account().get().await.unwrap().lang(), want);
+    }
+}
+
+#[tokio::test]
 async fn account_answers_read_with_every_field_the_description_allows_as_null() {
     let webhook = json!({ "webhook_id": 3, "key_id": null, "name": null, "url": "https://hooks.example.com/c", "status": "active", "status_reason": null,
         "tx_status": "all", "address_count": 1, "secret_hint": "ab", "has_auth_header": false, "consecutive_failures": 0, "last_success_at": null,
