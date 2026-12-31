@@ -484,6 +484,8 @@ prefix, and `expose()` gives the value. Payments, plan changes and making accoun
 
 To work with Carbium, send a request. It goes to Carbium in your name, so read it before you send it. `id` is a UUID you
 make, for example with the `uuid` crate: the same `id` sent again makes no second request.
+To ask for a sponsored plan, set `sponsor` to `Some("yes".into())` and answer `sponsor_plan`, `sponsor_months` and
+`sponsor_use` too.
 
 ```rust,no_run
 use carbium::{CarbiumAccount, account::{AccountOptions, PartnerRequest}};
