@@ -600,13 +600,13 @@ pub struct PartnerRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
     /// "yes" asks for a sponsored plan; the three answers below then go with it. The choices are in
-    /// [`Partners::questions`].
+    /// [`Partners::questions`] and may change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sponsor: Option<String>,
-    /// Which plan: dev, buss or pro.
+    /// Which plan, for example "dev".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sponsor_plan: Option<String>,
-    /// For how many months: "1", "2" or "3".
+    /// For how many months, as a text, for example "2".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sponsor_months: Option<String>,
     /// What you would use it for, up to 300 characters.
